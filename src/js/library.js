@@ -604,6 +604,115 @@
     if (inp) inp.focus();
   };
 
+  /* ---- 搜索筛选器：年份 / 语言 / 格式 / 排序 ---- */
+
+  const LANG_LABEL = {
+    zh: '中文', en: 'English', ja: '日本語', ko: '한국어', other: '其他',
+  };
+  const SORT_OPTIONS = [
+    ['relevance', 'search.sort.relevance'],
+    ['title', 'tool.sort.title'],
+    ['author', 'tool.sort.author'],
+    ['year', 'search.year'],
+    ['format', 'search.format'],
+    ['added', 'tool.sort.added'],
+    ['size', 'tool.sort.size'],
+    ['progress', 'tool.sort.progress'],
+  ];
+
+  /** 重建下拉项（书库变化后年份/格式清单可能变） */
+  LIB.renderSearchFilters = function () {
+    if (!$('#sfYear')) return;
+    const cfg = S.state.settings.search;
+    const facets = S.searchFacets();
+
+    const yearSel = $('#sfYear');
+    yearSel.innerHTML = `<option value="all">${esc(t('search.allYears'))}</option>`
+      + facets.years.map((y) => `<option value="${y}">${y}</option>`).join('')
+      + (facets.unknownYear ? `<option value="unknown">${esc(t('search.unknownYear'))}</option>` : '');
+
+    const langSel = $('#sfLang');
+    langSel.innerHTML = `<option value="all">${esc(t('search.allLangs'))}</option>`
+      + facets.langs.map((l) => `<option value="${l}">${esc(LANG_LABEL[l] || l)}</option>`).join('');
+
+    const fmtSel = $('#sfFormat');
+    fmtSel.innerHTML = `<option value="all">${esc(t('search.allFormats'))}</option>`
+      + facets.formats.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
+
+    const sortSel = $('#sfSort');
+    sortSel.innerHTML = SORT_OPTIONS.map(([k, lk]) =>
+      `<option value="${k}">${esc(t(lk))}</option>`).join('');
+
+    // 回填当前值，值已不存在时回落到 all
+    const keep = (sel, val) => {
+      const ok = Array.from(sel.options).some((o) => o.value === String(val));
+      sel.value = ok ? String(val) : 'all';
+      return sel.value;
+    };
+    cfg.year = keep(yearSel, cfg.year);
+    cfg.lang = keep(langSel, cfg.lang);
+    cfg.format = keep(fmtSel, cfg.format);
+    sortSel.value = cfg.sortKey;
+    $('#sfDir').classList.toggle('flip', cfg.sortDir === 'asc');
+    LIB.renderFacetLine();
+  };
+
+  /** 顶部一行提示：当前生效的筛选条件摘要 */
+  LIB.renderFacetLine = function () {
+    const box = $('#searchFacets');
+    if (!box) return;
+    const cfg = S.state.settings.search;
+    const bits = [];
+    if (cfg.year !== 'all') bits.push(`${t('search.year')}: ${cfg.year === 'unknown' ? t('search.unknownYear') : cfg.year}`);
+    if (cfg.lang !== 'all') bits.push(`${t('search.lang')}: ${LANG_LABEL[cfg.lang] || cfg.lang}`);
+    if (cfg.format !== 'all') bits.push(`${t('search.format')}: ${cfg.format}`);
+    box.innerHTML = bits.length
+      ? `<span class="chip accent">${ICON.filter || ''}${esc(bits.join(' · '))}</span>`
+      : `<span class="sf-hint">${esc(t('search.facetHint'))}</span>`;
+  };
+
+  LIB.bindSearchFilters = function () {
+    const onChange = (id, key) => {
+      const n = $(id);
+      if (!n) return;
+      n.addEventListener('change', () => {
+        S.state.settings.search[key] = n.value;
+        S.saveSettings();
+        LIB.renderFacetLine();
+        LIB.render();
+        LIB.renderSearchMeta();
+      });
+    };
+    onChange('#sfYear', 'year');
+    onChange('#sfLang', 'lang');
+    onChange('#sfFormat', 'format');
+    onChange('#sfSort', 'sortKey');
+
+    const dir = $('#sfDir');
+    if (dir) {
+      dir.addEventListener('click', () => {
+        const cfg = S.state.settings.search;
+        cfg.sortDir = cfg.sortDir === 'asc' ? 'desc' : 'asc';
+        dir.classList.toggle('flip', cfg.sortDir === 'asc');
+        S.saveSettings();
+        LIB.render();
+      });
+    }
+
+    const reset = $('#sfReset');
+    if (reset) {
+      reset.addEventListener('click', () => {
+        const cfg = S.state.settings.search;
+        cfg.year = 'all'; cfg.lang = 'all'; cfg.format = 'all';
+        cfg.sortKey = 'relevance'; cfg.sortDir = 'desc';
+        S.saveSettings();
+        LIB.renderSearchFilters();
+        LIB.render();
+        LIB.renderSearchMeta();
+      });
+    }
+  };
+
   /* ---------------- 导入 ---------------- */
   LIB.importDialog = function () {
     const items = [

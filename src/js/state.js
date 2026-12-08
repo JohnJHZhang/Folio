@@ -33,6 +33,25 @@
       light: { clarity: 100, blur: 0, dim: 42 },
       dark: { clarity: 74, blur: 4, dim: 46 },
     },
+    // 搜索模块的筛选与排序（独立于书架的 sortKey，避免互相干扰）
+    search: {
+      year: 'all',        // all | 具体年份 | 'unknown'
+      lang: 'all',        // all | zh | en | ja | ko | other
+      format: 'all',      // all | EPUB | TXT | PDF | NET | CBZ ...
+      sortKey: 'relevance',
+      sortDir: 'desc',
+    },
+    // 下载与缓存
+    download: { dir: '', concurrency: 4, keepSource: true, autoCover: true },
+    // WebDAV 备份
+    webdav: { url: '', user: '', pass: '', dir: '/Folio', auto: false, lastSyncAt: 0 },
+    // Kindle 推送（SMTP）
+    kindle: {
+      enabled: false, host: '', port: 465, secure: true,
+      user: '', pass: '', to: '', fromName: 'Folio',
+    },
+    // Z-Library：记住上次选中的镜像与邮箱，域名缓存避免每次重新探测
+    zlib: { domain: '', email: '', domainCache: [], checkedAt: 0 },
   };
 
   const state = {
@@ -300,6 +319,60 @@
   }
   function privateBooks() { return state.index.books.filter((b) => b.private); }
 
+  /* ---- 搜索模块的年份 / 语言 / 格式筛选 ---- */
+
+  /** 把各种写法的语言标记归一成 zh / en / ja / ko / other */
+  function langGroup(raw) {
+    const s = String(raw || '').toLowerCase().trim();
+    if (!s) return '';
+    if (/^(zh|chi|zho|cmn)/.test(s) || s.includes('chinese') || s.includes('中文')) return 'zh';
+    if (/^(en|eng)/.test(s) || s.includes('english')) return 'en';
+    if (/^(ja|jpn)/.test(s) || s.includes('japanese') || s.includes('日本語')) return 'ja';
+    if (/^(ko|kor)/.test(s) || s.includes('korean') || s.includes('한국')) return 'ko';
+    return 'other';
+  }
+
+  function applySearchFilters(list) {
+    const cfg = state.settings.search || {};
+    let out = list;
+
+    // 年份
+    if (cfg.year && cfg.year !== 'all') {
+      if (cfg.year === 'unknown') out = out.filter((b) => !b.year);
+      else out = out.filter((b) => Number(b.year) === Number(cfg.year));
+    }
+
+    // 语言
+    if (cfg.lang && cfg.lang !== 'all') {
+      out = out.filter((b) => langGroup(b.language) === cfg.lang);
+    }
+
+    // 格式
+    if (cfg.format && cfg.format !== 'all') {
+      out = out.filter((b) => String(b.format || '').toUpperCase() === String(cfg.format).toUpperCase());
+    }
+    return out;
+  }
+
+  /** 统计当前书库中可用的年份与格式，供筛选下拉框动态生成 */
+  function searchFacets() {
+    const pool = state.index.books.filter((b) => !b.private);
+    const years = new Set();
+    const formats = new Set();
+    let unknownYear = 0;
+    for (const b of pool) {
+      if (b.year) years.add(Number(b.year));
+      else unknownYear++;
+      if (b.format) formats.add(String(b.format).toUpperCase());
+    }
+    return {
+      years: [...years].sort((a, b) => b - a),
+      formats: [...formats].sort(),
+      unknownYear,
+      langs: ['zh', 'en', 'ja', 'ko', 'other'],
+    };
+  }
+
   /* ---- 过滤 / 排序 ---- */
   function filtered() {
     const q = state.query.trim().toLowerCase();
@@ -337,8 +410,12 @@
         (b.tags || []).some((x) => String(x).toLowerCase().includes(q)));
     }
 
-    const key = state.settings.sortKey;
-    const dir = state.settings.sortDir === 'asc' ? 1 : -1;
+    // 搜索模块专属筛选：年份 / 语言 / 格式
+    if (state.view === 'search') list = applySearchFilters(list);
+
+    const isSearch = state.view === 'search';
+    const key = isSearch ? state.settings.search.sortKey : state.settings.sortKey;
+    const dir = (isSearch ? state.settings.search.sortDir : state.settings.sortDir) === 'asc' ? 1 : -1;
     const cmp = (a, b) => {
       let va, vb;
       switch (key) {
@@ -350,6 +427,31 @@
         case 'progress': va = a.progress || 0; vb = b.progress || 0; break;
         case 'size': va = a.bytes || 0; vb = b.bytes || 0; break;
         case 'recent': va = a.lastReadAt || 0; vb = b.lastReadAt || 0; break;
+        case 'year': va = Number(a.year) || 0; vb = Number(b.year) || 0; break;
+        case 'format': va = String(a.format || '').toUpperCase(); vb = String(b.format || '').toUpperCase(); break;
+        // relevance：标题命中优先于作者命中，短标题更靠前，最后回落到添加时间
+        case 'relevance': {
+          const qq = q || '';
+          const score = (x) => {
+            if (!qq) return 0;
+            const ti = (x.title || '').toLowerCase();
+            const au = (x.author || '').toLowerCase();
+            let s = 0;
+            if (ti === qq) s += 100;
+            else if (ti.startsWith(qq)) s += 60;
+            else if (ti.includes(qq)) s += 40;
+            if (au === qq) s += 30;
+            else if (au.includes(qq)) s += 15;
+            if ((x.sourceName || '').toLowerCase().includes(qq)) s += 6;
+            if ((x.format || '').toLowerCase().includes(qq)) s += 4;
+            return s;
+          };
+          const sa = score(a), sb = score(b);
+          if (sa !== sb) return (sa - sb) * dir;
+          const la = (a.title || '').length, lb = (b.title || '').length;
+          if (la !== lb) return (la - lb) * dir;
+          return ((a.addedAt || 0) - (b.addedAt || 0)) * dir;
+        }
         default: va = a.addedAt || 0; vb = b.addedAt || 0;
       }
       if (typeof va === 'string') {
@@ -372,6 +474,6 @@
     privacyHasPassword, privacyUnlocked, setPrivacyPassword, checkPrivacyPassword,
     unlockPrivacy, lockPrivacy, changePrivacyPassword, resetPrivacy, setPrivate, privateBooks,
     addShelf, renameShelf, removeShelf, moveBooks,
-    filtered,
+    filtered, searchFacets, langGroup, applySearchFilters,
   };
 })();

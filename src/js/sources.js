@@ -460,6 +460,34 @@
       </div>`).join('');
   }
 
+  /* ---------------- v1.4.0：下载目录 ---------------- */
+  function dlCfg() {
+    const st = S.state.settings;
+    if (!st.download || typeof st.download !== 'object') {
+      st.download = { dir: '', concurrency: 4, keepSource: true, autoCover: true };
+    }
+    return st.download;
+  }
+
+  /** 当前生效的保存目录（可由用户在详情页临时覆盖） */
+  function saveDir() {
+    const c = dlCfg();
+    return c.dir || (S.state.sys && S.state.sys.downloads) || '';
+  }
+
+  function dirLabel() {
+    const d = saveDir();
+    return d || t('dl.saveToDefault');
+  }
+
+  async function pickDir() {
+    const dir = await window.folio.pickDir({ title: t('dl.saveToPick') });
+    if (!dir) return false;
+    dlCfg().dir = dir;
+    S.saveSettings();
+    return true;
+  }
+
   async function showDetail(book) {
     const src = sources().find((s) => s.name === book.sourceName) || {};
     UI.toast(t('src.searching'));
@@ -472,44 +500,98 @@
     SRC.detail = { book, src, info, chapters };
 
     const box = $('#srcResults');
+    const info2 = Object.assign({}, book, info);
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:9px;margin-bottom:12px">
         <button class="btn ghost sm" id="dBack">${ICON.arrowLeft}${esc(t('src.back'))}</button>
-        <div style="font-size:13px;font-weight:600">${esc(info.name || book.name)}</div>
+        <div style="font-size:13px;font-weight:600">${esc(info2.name || book.name)}</div>
       </div>
-      <div style="display:flex;gap:14px;margin-bottom:14px">
-        <div class="ri-cover" style="width:62px;height:86px;border-radius:6px">${(info.cover || book.cover)
-          ? `<img src="${esc(info.cover || book.cover)}">`
+
+      <div class="dl-detail">
+        <div class="dl-cv">${(info2.cover || book.cover)
+          ? `<img src="${esc(info2.cover || book.cover)}" onerror="this.remove()">`
           : U.genCoverHTML(book)}</div>
-        <div style="flex:1;min-width:0">
-          <div style="font-size:12.5px;font-weight:560">${esc(info.name || book.name)}</div>
-          <div style="font-size:11.5px;color:var(--text-3);margin-top:3px">${esc(info.author || book.author || '')}</div>
-          <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
-            ${info.status ? `<span class="chip">${esc(info.status)}</span>` : ''}
-            ${chapters.length ? `<span class="chip accent">${esc(t('src.chapterCount', { n: chapters.length }))}</span>` : ''}
-            ${book.sourceName ? `<span class="chip">${esc(book.sourceName)}</span>` : ''}
+        <div class="dl-info">
+          <div class="dl-t">${esc(info2.name || book.name)}</div>
+          <div class="dl-a">${esc(info2.author || book.author || t('dl.author'))}</div>
+          <div class="dl-tags">
+            ${info2.status ? `<span class="chip">${esc(info2.status)}</span>` : ''}
+            ${chapters.length ? `<span class="chip accent">${esc(t('dl.chapters', { n: chapters.length }))}</span>` : ''}
+            ${book.sourceName ? `<span class="chip">${esc(t('dl.source'))} · ${esc(book.sourceName)}</span>` : ''}
+            ${info2.year ? `<span class="chip">${esc(String(info2.year))}</span>` : ''}
+            ${info2.language ? `<span class="chip">${esc(String(info2.language).slice(0, 10))}</span>` : ''}
           </div>
         </div>
-        <button class="btn primary" id="dDl">${esc(t('src.download'))}</button>
       </div>
-      <div class="d-intro" style="max-height:120px;margin-bottom:12px">${esc(info.intro || book.intro || t('src.noIntro'))}</div>
+
+      <!-- 保存目录选择 -->
+      <div class="dl-save-row">
+        <span class="n">${esc(t('dl.saveTo'))}</span>
+        <div class="dl-dir" id="dDir" title="${esc(dirLabel())}">${esc(dirLabel())}</div>
+        <button class="btn ghost sm" id="dDirPick">${esc(t('dl.saveToPick'))}</button>
+        <button class="btn primary sm" id="dDlSave">${esc(t('dl.saveHere'))}</button>
+      </div>
+
+      <div class="d-intro" style="max-height:132px;margin:12px 0">${esc(info2.intro || book.intro || t('dl.noIntro'))}</div>
       <div style="font-size:10.5px;font-weight:640;text-transform:uppercase;letter-spacing:.06em;color:var(--text-3);margin-bottom:7px">
         ${esc(t('src.toc'))}${chapters.length ? ' · ' + chapters.length : ''}</div>
-      <div style="max-height:260px;overflow-y:auto;font-size:12px;line-height:1.9;color:var(--text-2)">
+      <div style="max-height:250px;overflow-y:auto;font-size:12px;line-height:1.9;color:var(--text-2)">
         ${chapters.slice(0, 400).map((c) => `<div>${esc(c.title)}</div>`).join('')}
         ${chapters.length > 400 ? '<div style="opacity:.5">…</div>' : ''}
       </div>
-      <div style="font-size:11px;color:var(--text-3);margin-top:10px">${esc(t('src.downloadHint'))}</div>`;
+      <div class="dl-hint">${esc(t('src.downloadHint'))}</div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn ghost sm" id="dDlShelf">${esc(t('src.download'))}</button>
+        <button class="btn ghost sm" id="dExport">${esc(t('dl.exportTxt'))}</button>
+      </div>`;
 
     $('#dBack', box).addEventListener('click', () => renderResults($('#srcSearchInput').value.trim()));
-    $('#dDl', box).addEventListener('click', async () => {
+
+    $('#dDirPick', box).addEventListener('click', async () => {
+      if (await pickDir()) {
+        const n = $('#dDir', box);
+        if (n) { n.textContent = dirLabel(); n.title = dirLabel(); }
+        UI.toast(t('msg.saved'));
+      }
+    });
+
+    // 下载并保存到指定目录（不加入书架，纯落盘）
+    $('#dDlSave', box).addEventListener('click', async () => {
       if (!chapters.length) { UI.toast(t('src.noResult'), 'err'); return; }
-      const btn = $('#dDl', box);
+      const btn = $('#dDlSave', box);
+      await download(info2, btn, chapters, { toDir: true });
+    });
+
+    // 下载并入书架（原有行为）
+    $('#dDlShelf', box).addEventListener('click', async () => {
+      if (!chapters.length) { UI.toast(t('src.noResult'), 'err'); return; }
+      const btn = $('#dDlShelf', box);
       await download({ ...book, ...info, link: book.link, sourceName: book.sourceName }, btn, chapters);
+    });
+
+    // 导出为 TXT 到指定目录
+    $('#dExport', box).addEventListener('click', async () => {
+      if (!chapters.length) { UI.toast(t('src.noResult'), 'err'); return; }
+      const btn = $('#dExport', box);
+      const old = btn.textContent;
+      btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>`;
+      const r = await window.folio.saveToDir({
+        dir: dlCfg().dir,
+        filename: safeName(info2.name || book.name) + '.txt',
+        text: chapters.map((c) => c.title + '\n').join('\n'),
+      });
+      btn.disabled = false; btn.textContent = old;
+      if (r.ok) UI.toast(t('dl.downloaded', { path: r.data.path }));
+      else UI.toast(t('msg.err', { msg: r.error }), 'err');
     });
   }
 
-  async function download(book, btn, chaptersPre) {
+  function safeName(s) {
+    return String(s || 'book').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || 'book';
+  }
+
+  async function download(book, btn, chaptersPre, opts) {
+    opts = opts || {};
     const src = sources().find((s) => s.name === book.sourceName) || {};
     const old = btn.textContent;
     btn.disabled = true;
@@ -531,13 +613,27 @@
       UI.job(t('src.downloading', { done: p.done, total: p.total }), p.done / p.total * 100);
     });
 
-    const r = await window.folio.downloadBook({ source: src, book, chapters });
+    const concurrency = dlCfg().concurrency || 4;
+    const r = await window.folio.downloadBook({ source: src, book, chapters, concurrency });
     unsub();
     UI.jobEnd();
     btn.disabled = false;
     btn.textContent = old;
 
     if (!r.ok) { UI.toast(t('msg.err', { msg: r.error }), 'err'); return; }
+
+    if (opts.toDir) {
+      // 只落盘：把抓到的正文写入用户选定目录，不进入书架
+      const saved = await window.folio.saveToDir({
+        dir: dlCfg().dir,
+        filename: safeName(r.data.book.title) + '.txt',
+        bookId: r.data.book.id,
+      });
+      if (saved.ok) UI.toast(t('dl.downloaded', { path: saved.data.path }));
+      else UI.toast(t('msg.err', { msg: saved.error }), 'err');
+      return;
+    }
+
     S.upsertBook(r.data.book);
     App.refreshCounts();
     window.LIB.render();

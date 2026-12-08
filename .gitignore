@@ -13,6 +13,11 @@ release/
 # 开发调试截图
 .devtools/shots/
 
+# 测试运行时产物
+.devtools/fixtures/dl-target/
+.devtools/fixtures/epub-src/.v14
+.devtools/fixtures/*.tmp
+
 # 系统文件
 .DS_Store
 Thumbs.db

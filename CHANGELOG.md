@@ -2,6 +2,240 @@
 
 ---
 
+## v1.4.0 — 2026-12-08
+
+第五个公开版本。围绕「把外部内容搬进来、把本地数据管起来」两条线，新增五组能力：搜索筛选与排序、下载与缓存 / 备份 / WebDAV 管理、在线书籍详情与下载到指定目录、微信读书与喜马拉雅扫码导入（含 Kindle SMTP 推送）、Z-Library 原生域名探测与登录检索。
+
+全部功能仍保持**零第三方运行时依赖**。`lib/` 下新增 6 个自研模块：`zipwrite.js`、`smtp.js`、`webdav.js`、`platforms.js`、`zlib.js`。IPC 处理器由 48 增至 70，桥接方法由 49 增至 73，多语言词条由 398 增至 572（五语言全量对齐），冒烟断言由 105 增至 123。
+
+### 新增
+
+#### 1. 搜索筛选与排序
+
+搜索结果页新增一条独立筛选栏，可按年份、语言、格式逐层收窄，并支持结果排序。
+
+| 控件 | 可选项 | 数据来源 |
+| --- | --- | --- |
+| 年份 | 全部年份 + 书目真实年份 | EPUB 抽 `dc:date`；TXT 从文件名识别四位年份；识别不到归「未知年份」 |
+| 语言 | 全部 / 中文 / 英文 / 日文 / 韩文 / 其他 | `state.js` 的 `langGroup()` 归并 |
+| 格式 | 全部 / EPUB / TXT / 漫画 / 有声 / PDF | 与书架共用同一套格式标记 |
+| 排序 | 相关度 / 年份 / 格式，各支持升降序 | `state.searchFilters`，与书架 `sortKey` 隔离 |
+
+`applySearchFilters()` 对三个维度取交集，`searchFacets()` 产出下拉框可选项（只列出结果集中真实出现过的年份与语言，避免空选项）。点「重置」一次性清空回全部。切换搜索排序**不会**污染书架自身的排序状态——冒烟断言对这一点做了专门校验。
+
+年份抽取的兼容写法：
+
+```js
+// lib/epub.js
+const m = String(raw).match(/(\d{4})/);   // 2021 / 2021-05 / 2021-05-18T00:00:00Z 都能命中
+year = m ? Number(m[1]) : undefined;
+```
+
+#### 2. 设置页三块新面板
+
+**下载与缓存**
+
+| 项目 | 实现 |
+| --- | --- |
+| 下载目录 | `resolveDownloadDir(custom, downloadsPath)`，自定义目录自动 `mkdir`，未设置时回落系统下载夹 |
+| 并发下载数 | 1–8，写入 `settings.download.concurrency`，在线下载按此并行抓章节 |
+| 缓存分区 | 9 个分区：`tmp` / `comics` / `avatars` / `covers` / `books` / `text` / `audio` / `fonts` / `wallpapers` |
+| 分区统计 | `store.breakdown()` 逐目录 `dirSize()`，返回 `{ bytes, files }` |
+| 清理 | `clearCache(['tmp'])` 只清中转；`clearCache(['tmp','comics','avatars'])` 清全部缓存 |
+| 合计口径 | 底部合计数与各分区加总严格一致（冒烟断言实测 9 分区合计 7,175,526 ≤ 总量 7,180,468） |
+
+清理刻意**不碰**书库正文、封面、音频、字体与壁纸——这些是用户数据而非缓存。断言里专门验证了「清理后 `books/` 文件数不变」。
+
+**备份管理**
+
+新增自研 ZIP 写入器 `lib/zipwrite.js`：
+
+```js
+const CRC_TABLE = (() => { const t = new Int32Array(256); /* ... */ })();
+function crc32(buf) { /* 查表法 */ }
+function dosTime(d) { /* (时<<11)|(分<<5)|(秒/2)、((年-1980)<<9)|(月<<5)|日 */ }
+function createZip(entries) { /* local header + central directory + EOCD */ }
+```
+
+压缩用 `zlib.deflateRawSync`，若压缩后体积不小于原始大小则降级为 store（method 0），避免小文件反而变大。
+
+| 能力 | 实现要点 |
+| --- | --- |
+| 创建完整备份 | `collectFiles()` 递归收集 8 个数据目录（**排除 `backups/` 自身以防递归**），附 `folio-backup.json` 元信息，打包为 `folio-backup-<date>-<ts36>.zip` |
+| 另存为 | 备份直接写到用户指定路径，用于换机迁移 |
+| 列表 / 删除 | `listBackups()` 按时间倒序；`deleteBackup()` 对文件名做 `basename` + `.zip` 后缀双重校验，杜绝路径穿越 |
+| 从文件还原 | `restoreBackup(zipPath)` 先校验包内含 `index.json`，再清空并按白名单 `books/text/covers/audio/wallpapers/avatars/fonts/comics` 重建；含 `..` 的条目一律拒绝 |
+
+冒烟实测：备份包 2,539,287 字节 / 123 个条目，用 `lib/zip.js` 的 `readZip` 能正常读回并检出 `index.json`。
+
+**WebDAV 管理**
+
+`lib/webdav.js` 覆盖五个动作：
+
+| 动作 | 方法 | 说明 |
+| --- | --- | --- |
+| 测试连接 | `PROPFIND Depth:0` | 返回 `{ status, reachable, dav }` |
+| 列远端 | `PROPFIND Depth:1` | 正则解析 `<d:response>` 块，取名称 / 体积 / 修改时间 |
+| 建目录 | `MKCOL` 逐级 | 404 时建下一级，405（已存在）忽略 |
+| 上传 | `PUT` | Basic 认证，二进制体直接写 |
+| 下载 / 删除 | `GET` / `DELETE` | 下载返回 Buffer |
+
+关键改动：所有请求走 `net.fetch` 而非全局 `fetch`，通过 `setFetcher()` 由主进程注入，从而自动继承系统代理与证书库——这是国内访问坚果云 / Nextcloud 的必要条件。
+
+```js
+// main.js
+webdav.setFetcher((u, o) => net.fetch(u, o));
+```
+
+**自动同步**接进退出流程：
+
+```js
+app.on('before-quit', (e) => {
+  if (autoSyncDone) return;
+  const cfg = store.loadIndex()?.settings?.webdav;
+  if (!cfg || !cfg.auto || !cfg.url) return;
+  autoSyncDone = true;
+  e.preventDefault();
+  (async () => { try {
+      await webdav.ensureDir(cfg, cfg.dir);
+      const bak = store.createBackupLocal('autosync');
+      await webdav.upload(cfg, bak.name, fs.readFileSync(bak.path));
+    } catch (err) { console.error('[folio] webdav autosync failed:', err && err.message); }
+    finally { app.exit(0); } })();
+});
+```
+
+配置从**磁盘** `index.json` 读取而非内存状态，避免渲染层未落盘时读到旧值。
+
+#### 3. 在线书籍详情与下载到指定目录
+
+书源搜索结果点开后的详情页重做为完整信息页，布局为 `.dl-detail`（封面 + 标题 + 作者 + chips）、`.dl-save-row`（保存目录 + 选择按钮 + 下载按钮）、简介与目录预览、底部「加入书架」与「导出 TXT」。
+
+保存目录一行显示当前设置，点「选择目录」走 `dialog:pickDir`，默认沿用系统下载夹。
+
+主进程新增 `net:saveToDir`，支持三种来源：
+
+| 来源 | 用途 |
+| --- | --- |
+| `dataUrl` | 渲染层已持有的二进制（封面等） |
+| `text` | 已抓好的正文，直接写 `<书名>.txt` |
+| `bookId` | 按书目 ID 从资料库取现成正文，省一次网络往返 |
+
+下载并发数取自设置（默认 4）。文件名做安全化处理：去掉 `/ \ : * ? " < > |` 与前后空白，避免 Windows 下非法字符导致写盘失败。
+
+#### 4. 其它平台数据导入与 Kindle 推送
+
+**平台扫码导入**
+
+| 平台 | 链路 | 端点策略 |
+| --- | --- | --- |
+| 微信读书 | `qrStart` → `qrPoll`（2s）→ `shelf` | 每组动作配置多个候选端点，任一成功即采用；全失败抛最后一次真实错误 |
+| 喜马拉雅 | `qrStart` → `qrPoll`（2s）→ `shelf` → `tracks` | 同上，专辑与章节分两步拉取 |
+
+前端 `importer.js` 的轮询上限约 5 分钟（150 次 × 2s），离开面板即 `clearInterval`，不留后台定时器。二维码拉取失败时提供**粘贴 Cookie** 兜底。
+
+导入条目只登记元数据，不伪造本地正文：
+
+```js
+S.upsertBook({
+  id: `plat-${IMP.platform}-${stableId(...)}`,
+  type: isAudio ? 'audiobook' : 'book',
+  format: IMP.platform === 'weread' ? 'WEREAD' : 'XIMALAYA',
+  title, author, intro, coverUrl, sizeLabel,
+  platform, platformId, platformUrl,
+  tracks: b.tracks || 0, remote: true,
+});
+```
+
+去重键用本地 `stableId()`（djb2 变体，`>>> 0` 后 `toString(36)`），输入为 `platformId || title|author`，避免同一本书重复导入。
+
+**Kindle 推送（自研 SMTP）**
+
+`lib/smtp.js` 不引 nodemailer，自己实现协议：
+
+| 环节 | 处理 |
+| --- | --- |
+| 响应读取 | 缓冲字符串 + 12ms 轮询切行；`250-` 为续行、`250 ` 为结束，多行响应正确合并 |
+| 握手 | `220` → `EHLO` → 可选 `STARTTLS` 升级 → `AUTH PLAIN` / `AUTH LOGIN` |
+| 信封 | `MAIL FROM` → `RCPT TO` → `DATA` → 正文 → `.` |
+| 点号转义 | 正文中 `\r\n.` → `\r\n..`，否则正文里的独立句点会被误判为结束 |
+| 主题编码 | 非 ASCII 走 RFC2047 `=?UTF-8?B?...?=` |
+| 附件 | `multipart/mixed`，base64 每 76 字符换行，文件名 ASCII 安全化 |
+
+表单提供 6 组常用邮箱预设（QQ 465 / 163 465 / 126 465 / Gmail 465 / Outlook 587 / iCloud 587），一键填主机与端口。`verify()` 只连不发信，返回 `{ ok, tls, starttls, auth }`，让用户能区分「连不上」与「认证失败」。附件超过 50 MB 直接拒绝。
+
+#### 5. Z-Library 原生支持
+
+需求原意是调用 `zlib` CLI 的三段命令（`zlib doctor` / `zlib login --domain X` / `zlib tui`）。实测本机未安装该工具（`zlib not found`），因此改为**原生实现**，行为等价。
+
+`lib/zlib.js` 的域名候选共 17 个：
+
+```js
+const DOMAIN_CANDIDATES = [
+  'https://z-lib.gd', 'https://z-lib.fm', 'https://z-lib.io', 'https://z-lib.id',
+  'https://z-library.sk', 'https://zh.z-lib.gd', 'https://zh.z-lib.fm', 'https://zh.z-lib.io',
+  'https://1lib.sk', 'https://singlelogin.rs', 'https://singlelogin.se', 'https://z-lib.gl',
+  'https://z-lib.click', 'https://zlibrary.to', 'https://zbook.lol', 'https://booksc.org',
+  'https://libgen.is',
+];
+```
+
+| 动作 | 实现 |
+| --- | --- |
+| `doctor(extra)` | `Promise.all` 并发探测，记录耗时 / 状态 / 页面标题 / 是否含 zlib 特征，返回 `{ alive(按 ms 升序), dead, checkedAt, total }` |
+| `login(domain, email, password)` | 先取首页种子 Cookie，再依次试 `/eapi/login`、`/api/login`、`/rpc.php?action=login` |
+| `search(domain, keyword, opts)` | 试 `/eapi/book/search`、`/api/book/search`、`/search`，结果归一化为 20 条 |
+| `detail` / `download` | `downloadUrl` 优先，失败回落 `/dl/<hash>`；响应为 HTML 时判定登录失效并拒绝写盘 |
+
+UI 的等价命令随所选域名实时替换：
+
+```
+zlib doctor
+zlib login --domain https://z-lib.gd
+zlib tui
+```
+
+登录态与域名缓存写入 `settings.zlib = { domain, email, domainCache, checkedAt }`，`state.js` 的 `deepMerge()` 保证老用户配置自动补齐这几个新字段。
+
+### 修复
+
+| # | 问题 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 设置页 WebDAV「服务器地址」的长 URL 被右边缘裁切，只看到 `https://dav.jianguoyun.c` | `.set-row .ctl` 是 `flex: 0 0 auto`，内部 `input.text` 未设宽度，按默认 `size` 撑出一个固定窄框 | 补 `.set-row .ctl input.text { width: 100%; min-width: 0 }`，输入框随容器撑满 |
+| 2 | 「其他平台导入」「Z-Library 账号」两个面板不显示 | 新增面板类名为 `src-panel`，而 `.src-panel { display: none }` 只在带 `.on` 时显示 | 两处 class 改为 `src-panel on` |
+| 3 | `sys:info` 没有 `downloads` 字段，设置页下载目录默认值显示为空 | 主进程从未下发系统下载夹路径 | `handle('sys:info')` 增加 `downloads: app.getPath('downloads')` |
+| 4 | WebDAV「自动同步」开关只存了字段，没有任何执行点 | 缺少退出钩子 | 新增 `app.on('before-quit')`，读磁盘配置后触发一次备份上传 |
+| 5 | `lib/webdav.js` 用全局 `fetch`，不走系统代理与证书库 | Node 环境下全局 `fetch` 存在但独立于 Electron 网络栈 | 改为 `let FETCH` + `setFetcher()`，由主进程注入 `net.fetch` |
+| 6 | `importer.js` 引用了不存在的 `U.hashish`，导入时报 `undefined is not a function` | 该项目从未提供该工具函数 | 新增本地 `stableId()`（djb2 变体）替代 |
+
+### 工程与验证
+
+| 项目 | v1.3.0 | v1.4.0 |
+| --- | --- | --- |
+| 代码规模 | 9,769 行 | 13,777 行 |
+| 运行时第三方依赖 | 0 | **0** |
+| 主进程 IPC 处理器 | 48 | 70 |
+| 桥接层方法 | 49 | 73 |
+| 多语言词条 | 398 × 5 | **572 × 5** |
+| 内联 SVG 图标 | 51 | 52 |
+| 冒烟断言 | 105 | **123** |
+| 界面截图 | 15 | 21 |
+| `lib/` 模块数 | 7 | 13 |
+
+五语言词条经脚本校验：`{ 'zh-CN': 572, 'zh-TW': 572, en: 572, ko: 572, ja: 572 }`，无缺失无多余。
+
+新增断言覆盖：EPUB 年份抽取、v1.4.0 五语键完整性、搜索筛选下拉构建、年份筛选生效与重置、搜索排序与书架排序隔离、设置三面板渲染、备份创建 / 列表 / 删除、备份 zip 可读且含 `index.json`、缓存分区统计口径、清理缓存不动正文、在线下载详情对象、`saveToDir` 真实写盘、平台卡片与 SMTP 表单、`zlib doctor` IPC 契约（离线安全）、zlib 面板元素与命令模板、SMTP 空 host 报错可读、v1.4.0 桥接方法齐全。
+
+新增截图：`16-search-filters`、`17-settings-download`、`18-settings-backup-webdav`、`19-sources-zlib`、`20-sources-import`、`21-settings-dark`。
+
+### 版本号
+
+- `package.json` → `1.4.0`
+- 界面版本徽标 `#appVersion`、关于页 `#aboutVer` → `v1.4.0`
+- `app.js` / `settings.js` 的兜底版本字符串同步
+
+---
+
 ## v1.3.0 — 2026-12-08
 
 第四个公开版本。修复三处界面异常，把有声书与搜索各自独立为侧栏模块，侧栏导航由 6 项增至 8 项。

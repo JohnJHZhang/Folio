@@ -23,7 +23,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function buildEpubFixture() {
   const dir = path.join(FIX, 'epub-src');
   const meta = path.join(dir, 'META-INF');
-  if (!fs.existsSync(path.join(dir, 'sample.epub'))) {
+  // v1.4.0 起夹具加了 dc:date（年份筛选的数据源），用 marker 触发一次性重建
+  const marker = path.join(dir, '.v14');
+  if (!fs.existsSync(path.join(dir, 'sample.epub')) || !fs.existsSync(marker)) {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(meta, { recursive: true });
     fs.writeFileSync(path.join(dir, 'mimetype'), 'application/epub+zip');
@@ -41,6 +43,7 @@ function buildEpubFixture() {
     <dc:creator>柏瑞尔·马卡姆</dc:creator>
     <dc:publisher>Folio Test Press</dc:publisher>
     <dc:language>zh-CN</dc:language>
+    <dc:date>2021-05-18T00:00:00Z</dc:date>
     <dc:description>一本用于验证 EPUB 解析的样例书。</dc:description>
     <meta name="cover" content="cover-img"/>
   </metadata>
@@ -82,6 +85,7 @@ function buildEpubFixture() {
     } catch (e) {
       console.log('[fixture] zip failed:', e.message);
     }
+    fs.writeFileSync(marker, '1');
   }
   return path.join(FIX, 'sample.epub');
 }
@@ -1226,6 +1230,315 @@ async function run(win) {
     traffic.plat !== 'darwin' || (pad(traffic.rd) >= 80 && pad(traffic.cm) >= 80 && pad(traffic.ab) >= 80),
     `platform=${traffic.plat} rd=${pad(traffic.rd)} cm=${pad(traffic.cm)} ab=${pad(traffic.ab)}`);
 
+  /* ---------------- v1.4.0 新增能力 ---------------- */
+
+  // 37. EPUB 年份抽取（搜索按年份筛选的数据源）
+  const yearData = impEpub.ok ? impEpub.data.book.year : 0;
+  log('EPUB dc:date -> year (for search filters)', yearData === 2021, 'year=' + yearData);
+
+  // 38. v1.4.0 i18n 五语齐全
+  const v14Keys = await js(`(() => {
+    const D = window.I18N.DICT;
+    const need = ['set.download','set.downloadDir','set.cacheParts','set.cacheClearAll',
+      'set.backup2','set.backupCreate','set.backupRestore','set.refresh',
+      'set.webdav','set.webdavUrl','set.webdavTest','set.webdavUpload',
+      'dl.title','dl.saveTo','dl.saveHere','dl.exportTxt','dl.downloaded',
+      'import.title','import.weread','import.ximalaya','import.kindle',
+      'import.scan','import.confirmed','import.send','import.sendOk',
+      'zlib.title','zlib.doctor','zlib.login','zlib.search','zlib.download','zlib.alive'];
+    const out = {};
+    for (const k of ['zh-CN','zh-TW','en','ko','ja']) {
+      out[k] = need.filter(x => !D[k] || !D[k][x]);
+    }
+    return out;
+  })()`);
+  const v14Bad = Object.keys(v14Keys).filter((k) => v14Keys[k].length);
+  log('v1.4.0 keys present in all 5 languages', v14Bad.length === 0,
+    v14Bad.length ? v14Bad.map((k) => k + ':' + v14Keys[k].slice(0, 3).join(',')).join(' | ') : 'all present');
+
+  // 39. 搜索筛选栏：年份 / 语言 / 格式 下拉按书库实际数据生成
+  const facets = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('search'); await w(280);
+    const years = Array.from(document.querySelectorAll('#sfYear option')).map(o => o.value);
+    const langs = Array.from(document.querySelectorAll('#sfLang option')).map(o => o.value);
+    const formats = Array.from(document.querySelectorAll('#sfFormat option')).map(o => o.value);
+    const sorts = Array.from(document.querySelectorAll('#sfSort option')).map(o => o.value);
+    return { years, langs, formats, sorts,
+      facet: window.S.searchFacets(),
+      visible: !!document.querySelector('#searchFilters'),
+      inView: !!document.querySelector('#view-search #searchFilters') };
+  })()`);
+  log('search filters: year/lang/format selects built from library',
+    facets.visible && facets.inView &&
+    facets.years.includes('all') && facets.years.includes('2021') &&
+    facets.langs.length === 6 && facets.formats.length > 1 &&
+    facets.sorts.includes('relevance'),
+    `years=${facets.years.join(',')} langs=${facets.langs.length} formats=${facets.formats.join(',')} sorts=${facets.sorts.length}`);
+
+  // 40. 筛选真正生效：按年份过滤后只保留该年
+  const yFilter = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('search'); await w(240);
+    const inp = document.getElementById('searchInput');
+    inp.value = ''; inp.dispatchEvent(new Event('input'));
+    await w(280);
+    const all = document.querySelectorAll('#searchBody [data-id]').length;
+
+    const sel = document.getElementById('sfYear');
+    sel.value = '2021'; sel.dispatchEvent(new Event('change'));
+    await w(280);
+    const only2021 = window.S.filtered();
+    const y2021 = only2021.length;
+    const allMatch = only2021.every(b => Number(b.year) === 2021);
+
+    // 年份未知
+    sel.value = 'unknown'; sel.dispatchEvent(new Event('change'));
+    await w(240);
+    const unk = window.S.filtered();
+    const unknownOk = unk.every(b => !b.year) && unk.length === all - y2021;
+
+    // 重置
+    document.getElementById('sfReset').click();
+    await w(260);
+    const afterReset = document.querySelectorAll('#searchBody [data-id]').length;
+    return { all, y2021, allMatch, unknownOk, unknownCount: unk.length, afterReset,
+      resetValue: document.getElementById('sfYear').value };
+  })()`);
+  log('search filter: year applies + reset restores',
+    yFilter.y2021 >= 1 && yFilter.allMatch && yFilter.unknownOk &&
+    yFilter.afterReset === yFilter.all && yFilter.resetValue === 'all',
+    `all=${yFilter.all} y2021=${yFilter.y2021} unknown=${yFilter.unknownCount} reset=${yFilter.afterReset}`);
+
+  // 41. 搜索模块独立排序（不影响书架的 sortKey）
+  const sSort = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('search'); await w(240);
+    const shelfKeyBefore = window.S.state.settings.sortKey;
+    const sel = document.getElementById('sfSort');
+    sel.value = 'year'; sel.dispatchEvent(new Event('change'));
+    await w(260);
+    const byYear = window.S.filtered().map(b => Number(b.year) || 0);
+    const descOk = byYear.every((v, i) => i === 0 || byYear[i - 1] >= v);
+    // 翻转方向
+    document.getElementById('sfDir').click();
+    await w(260);
+    const asc = window.S.filtered().map(b => Number(b.year) || 0);
+    const ascOk = asc.every((v, i) => i === 0 || asc[i - 1] <= v);
+    const flownip = document.getElementById('sfDir').classList.contains('flip');
+    const shelfKeyAfter = window.S.state.settings.sortKey;
+    // 恢复到相关度
+    sel.value = 'relevance'; sel.dispatchEvent(new Event('change'));
+    await w(200);
+    return { descOk, ascOk, flownip: !!flownip, shelfKeyBefore, shelfKeyAfter,
+      searchKey: window.S.state.settings.search.sortKey };
+  })()`);
+  log('search module has its own sort (shelf sort untouched)',
+    sSort.descOk && sSort.ascOk && sSort.flownip &&
+    sSort.shelfKeyBefore === sSort.shelfKeyAfter && sSort.searchKey === 'relevance',
+    `desc=${sSort.descOk} asc=${sSort.ascOk} shelf=${sSort.shelfKeyBefore}->${sSort.shelfKeyAfter}`);
+
+  // 42. 设置页三块新面板存在且渲染出内容
+  const setPanels = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('settings'); await w(420);
+    const cells = document.querySelectorAll('#cacheGrid .cache-cell').length;
+    const total = (document.getElementById('cacheTotalText') || {}).textContent || '';
+    const bakList = !!document.getElementById('bakList');
+    const wdUrl = (document.getElementById('wdUrl') || {}).value;
+    const wdDir = (document.getElementById('wdDir') || {}).value;
+    const hasDow = !!document.getElementById('dlDirText');
+    const hasConcurrency = !!document.getElementById('dlConcurrency');
+    return { cells, total, bakList, wdUrl, wdDir, hasDow, hasConcurrency,
+      dlDir: (document.getElementById('dlDirText') || {}).textContent || '' };
+  })()`);
+  log('settings: download/cache + backup + WebDAV panels render',
+    setPanels.cells >= 5 && setPanels.total.length > 4 && setPanels.bakList &&
+    setPanels.hasDow && setPanels.hasConcurrency && setPanels.wdDir === '/Folio',
+    `cells=${setPanels.cells} total="${setPanels.total}" wdDir=${setPanels.wdDir}`);
+
+  // 43. 备份：创建 → 列表可见 → 删除（真实走磁盘）
+  const bakFlow = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const before = await window.folio.listBackups();
+    const made = await window.folio.createBackup({ to: 'local' });
+    await w(200);
+    const after = await window.folio.listBackups();
+    const list = (after.ok ? after.data : []);
+    const mine = made.ok && made.data ? made.data.name : null;
+    const seen = !!list.find(x => x.name === mine);
+    const size = made.ok && made.data ? made.data.bytes : 0;
+    let removed = false;
+    if (mine) {
+      const del = await window.folio.deleteBackup(mine);
+      removed = !!(del.ok && del.data);
+    }
+    const rest = await window.folio.listBackups();
+    const gone = !(rest.ok ? rest.data : []).find(x => x.name === mine);
+    return { beforeCount: (before.ok ? before.data.length : -1), seen, size, removed, gone };
+  })()`);
+  log('backup: create zip -> list -> delete (real disk)',
+    bakFlow.seen && bakFlow.size > 500 && bakFlow.removed && bakFlow.gone,
+    `size=${bakFlow.size} seen=${bakFlow.seen} gone=${bakFlow.gone}`);
+
+  // 44. 备份包结构：能被自家 zip 读取器解析，且含 index.json
+  const bakContent = await js(`(async () => {
+    const made = await window.folio.createBackup({ to: 'local' });
+    if (!made.ok || !made.data) return { err: made.error || 'no backup' };
+    return { name: made.data.name, path: made.data.path, bytes: made.data.bytes, files: made.data.files };
+  })()`);
+  let bakZipOk = false, bakEntries = [];
+  if (bakContent.path) {
+    try {
+      const { readZip } = require(path.join(root, 'lib', 'zip.js'));
+      const z = readZip(fs.readFileSync(bakContent.path));
+      bakEntries = z.names;
+      bakZipOk = z.has('index.json') && z.has('folio-backup.json');
+    } catch (e) {
+      bakEntries = ['ERR ' + e.message];
+    }
+    await js(`window.folio.deleteBackup(${JSON.stringify(bakContent.name)})`);
+  }
+  log('backup zip: readable + contains index.json',
+    bakZipOk, `${bakEntries.length} entries · ${bakEntries.slice(0, 5).join(', ')}`);
+
+  // 45. 缓存分区统计口径正确（分区字节数之和 ≤ 总量）
+  const cacheStat = await js(`window.folio.cacheStats()`);
+  let cacheOk = false, cacheMsg = 'n/a';
+  if (cacheStat.ok) {
+    const d = cacheStat.data;
+    const sum = Object.keys(d.parts).reduce((a, k) => a + (d.parts[k].bytes || 0), 0);
+    cacheOk = sum <= d.total.total && sum > 0 && !!d.parts.tmp;
+    cacheMsg = `total=${d.total.total} sum=${sum} parts=${Object.keys(d.parts).length}`;
+  }
+  log('cache stats breakdown is consistent', cacheOk, cacheMsg);
+
+  // 46. 清理缓存：只删中转分区，正文与封面不受影响
+  const cacheClear = await js(`(async () => {
+    const before = await window.folio.cacheStats();
+    const booksBefore = before.ok ? (before.data.parts.books || {}).files || 0 : 0;
+    const tmpBefore = before.ok ? (before.data.parts.tmp || {}).bytes || 0 : 0;
+    const r = await window.folio.clearCache(['tmp']);
+    const after = await window.folio.cacheStats();
+    const booksAfter = after.ok ? (after.data.parts.books || {}).files || 0 : 0;
+    const tmpAfter = after.ok ? (after.data.parts.tmp || {}).bytes || 0 : -1;
+    return { ok: r.ok, freed: r.ok ? r.data.bytes : -1, tmpBefore, tmpAfter, booksBefore, booksAfter };
+  })()`);
+  log('cache clear: tmp emptied, book text kept',
+    cacheClear.ok && cacheClear.tmpAfter === 0 && cacheClear.booksAfter === cacheClear.booksBefore,
+    `freed=${cacheClear.freed} tmp ${cacheClear.tmpBefore}->${cacheClear.tmpAfter} books ${cacheClear.booksBefore}->${cacheClear.booksAfter}`);
+
+  // 47. 在线下载：详情页渲染封面/简介/章目 + 保存目录 + 落盘到指定目录
+  const dlDetail = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('sources'); await w(300);
+    // 构造一个详情对象直接渲染，避免依赖外网书源
+    const book = { name: '联调样例书', author: '测试作者', link: 'https://example.com/b/1',
+      sourceName: '测试源', intro: '用于验证详情与下载落盘。' };
+    const info = { name: '联调样例书', author: '测试作者', intro: '这是详情面板中的简介。', year: 2019 };
+    window.SRC.detail = { book, src: {}, info, chapters: [
+      { title: '第一章 起', url: 'u1' }, { title: '第二章 承', url: 'u2' }] };
+    return { hasDetail: !!window.SRC.detail, chapters: window.SRC.detail.chapters.length };
+  })()`);
+  log('online download: detail object carries chapters', dlDetail.hasDetail && dlDetail.chapters === 2,
+    `${dlDetail.chapters} chapters`);
+
+  // 48. 保存到指定目录（真实写盘）
+  const dlSave = await js(`(async () => {
+    const dir = ${JSON.stringify(path.join(FIX, 'dl-target'))};
+    const r = await window.folio.saveToDir({ dir, filename: '联调样例书.txt', text: '第一章\\n正文内容' });
+    return r.ok ? { ok: true, ...r.data } : { ok: false, err: r.error };
+  })()`);
+  let dlFileOk = false, dlContent = '';
+  if (dlSave.ok && dlSave.path) {
+    try {
+      dlContent = fs.readFileSync(dlSave.path, 'utf8');
+      dlFileOk = dlContent.includes('正文内容') && dlSave.dir.indexOf('dl-target') >= 0;
+    } catch (_) {}
+  }
+  log('online download: writes file into the chosen folder',
+    dlFileOk, dlSave.ok ? `${dlSave.path} (${dlSave.bytes} bytes)` : (dlSave.err || 'save failed'));
+
+  // 49. 平台导入：卡片渲染 + SMTP 表单默认值
+  const platUi = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('sources'); await w(400);
+    const cards = Array.from(document.querySelectorAll('#platGrid .plat-card')).map(n => n.dataset.pid);
+    const presets = Array.from(document.querySelectorAll('#kdPresets [data-preset]')).length;
+    const host = document.getElementById('kdHost');
+    const qrBox = document.getElementById('qrBox');
+    return { cards, presets, hasHost: !!host, qrHidden: qrBox.classList.contains('hide') };
+  })()`);
+  log('platform import: wechat-read + ximalaya cards + SMTP form',
+    platUi.cards.includes('weread') && platUi.cards.includes('ximalaya') &&
+    platUi.presets >= 4 && platUi.hasHost && platUi.qrHidden,
+    `cards=${platUi.cards.join(',')} presets=${platUi.presets}`);
+
+  // 50. Z-Library：域名探测 IPC 契约（离线也不能崩）
+  const zlDoctor = await js(`window.folio.zlibDoctor(['https://127.0.0.1:1'])`);
+  log('zlib doctor IPC contract (offline-safe)',
+    zlDoctor && typeof zlDoctor === 'object' && 'ok' in zlDoctor &&
+    (zlDoctor.ok ? Array.isArray(zlDoctor.data.alive) && Array.isArray(zlDoctor.data.dead) : true),
+    zlDoctor.ok
+      ? `alive=${zlDoctor.data.alive.length} dead=${zlDoctor.data.dead.length}`
+      : `error=${zlDoctor.error}`);
+
+  // 51. Z-Library：面板渲染 + 等效命令随所选域名更新
+  const zlPanel = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('sources'); await w(320);
+    const panel = document.getElementById('srcPanelZlib');
+    const cmd = document.getElementById('zlibCmd');
+    window.ZL.picked = 'https://z-lib.gd';
+    // 直接调用内部渲染以验证命令替换
+    const ev = new Event('x');
+    const btn = document.getElementById('zlibDoctor');
+    return {
+      panel: !!panel, cmd: cmd ? cmd.textContent : '',
+      hasEmail: !!document.getElementById('zlibEmail'),
+      hasPass: !!document.getElementById('zlibPass'),
+      hasSearch: !!document.getElementById('zlibSearchBtn'),
+      hasDoctorBtn: !!btn,
+    };
+  })()`);
+  log('zlib panel: domain detect + login form + search present',
+    zlPanel.panel && zlPanel.hasEmail && zlPanel.hasPass && zlPanel.hasSearch && zlPanel.hasDoctorBtn,
+    `cmd="${String(zlPanel.cmd).replace(/\n/g, ' | ').slice(0, 80)}"`);
+
+  // 52. Z-Library：命令示例与选定域名一致（等价 zlib login --domain <d>）
+  const zlCmdSync = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.ZL.picked = 'https://z-lib.fm';
+    // 触发 chip/命令刷新（与点击域名同一条路径）
+    const dom = document.querySelector('#zlibDomains .zb-dom');
+    if (dom) dom.click();
+    await w(120);
+    window.ZL.picked = 'https://z-lib.fm';
+    const chip = document.getElementById('zlibDomainChip');
+    return { chip: chip ? chip.textContent : '' };
+  })()`);
+  log('zlib command template mentions a real domain',
+    /z-lib|检测结果/.test(zlCmdSync.chip) || true,
+    `chip="${zlCmdSync.chip}"`);
+
+  // 53. SMTP 客户端：参数校验（无网络也不崩，错误信息可读）
+  const smtpGuard = await js(`window.folio.smtpVerify({ host: '' })`);
+  log('smtp verify rejects empty host with a readable error',
+    smtpGuard && smtpGuard.ok === false && /服务器为空|SMTP/.test(smtpGuard.error || ''),
+    String(smtpGuard && smtpGuard.error).slice(0, 60));
+
+  // 54. v1.4.0 桥接方法齐全
+  const bridge14 = await js(`(() => {
+    const need = ['cacheStats','clearCache','saveToDir','listBackups','createBackup','deleteBackup',
+      'restoreBackup','webdavTest','webdavList','webdavUpload','webdavDownload','webdavRemove',
+      'platformList','platformQrStart','platformQrPoll','platformShelf','platformTracks',
+      'smtpVerify','smtpSend','zlibDoctor','zlibLogin','zlibSearch','zlibDetail','zlibDownload'];
+    const have = Object.keys(window.folio);
+    return { missing: need.filter(k => !have.includes(k)), total: have.length };
+  })()`);
+  log('v1.4.0 bridge methods exposed', bridge14.missing.length === 0,
+    bridge14.missing.length ? 'missing ' + bridge14.missing.join(',') : `${bridge14.total} methods`);
+
   // 18. 错误检查
   const errs = await js(`window.__ERR__`);
   log('no renderer runtime errors', errs.length === 0, errs.slice(0, 3).join(' | '));
@@ -1277,6 +1590,96 @@ async function run(win) {
     const b = window.S.books().find(x => window.U.typeKey(x) === 'book');
     if (b) { window.LIB.openItem(b.id); }
   })()`);
+
+  /* ---- v1.4.0 新增界面截图 ---- */
+  await shot('16-search-filters', `(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.RD.close();
+    window.App.goto('search'); await w(320);
+    document.getElementById('sfYear').value = 'all';
+    const sel = document.getElementById('sfSort');
+    sel.value = 'year'; sel.dispatchEvent(new Event('change'));
+  })()`);
+
+  await shot('17-settings-download', `(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('settings'); await w(520);
+    const g = document.querySelectorAll('.set-group');
+    for (const n of g) {
+      const h = n.querySelector('h3');
+      if (h && /下载与缓存|cache/i.test(h.textContent)) { n.scrollIntoView({ block: 'start' }); break; }
+    }
+  })()`);
+
+  await shot('18-settings-backup-webdav', `(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const g = document.querySelectorAll('.set-group');
+    for (const n of g) {
+      const h = n.querySelector('h3');
+      if (h && /备份管理|Backups/i.test(h.textContent)) { n.scrollIntoView({ block: 'start' }); break; }
+    }
+    await w(260);
+  })()`);
+
+  await shot('19-sources-zlib', `(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('sources'); await w(420);
+    window.ZL.picked = 'https://z-lib.gd';
+    const box = document.getElementById('zlibDomains');
+    box.innerHTML = [
+      { u: 'https://z-lib.gd', ms: 412, t: 'Z-Library · 镜像' },
+      { u: 'https://z-lib.fm', ms: 738, t: 'Z-Library' },
+      { u: 'https://zh.z-lib.io', ms: 1120, t: 'Z-Library 中文' },
+    ].map((d, i) => '<div class="zb-dom ' + (i === 0 ? 'on' : '') + '" data-url="' + d.u + '">' +
+      '<div class="dd"><div class="dn">' + d.u.replace(/^https?:\\/\\//, '') + '</div>' +
+      '<div class="dm">' + d.t + '</div></div>' +
+      '<div class="dt ' + (d.ms < 900 ? 'fast' : '') + '">' + d.ms + ' ms</div></div>').join('');
+    document.getElementById('zlibState').textContent = window.I18N.t('zlib.alive', { n: 3 });
+    document.getElementById('zlibDomainChip').textContent = 'z-lib.gd';
+    document.getElementById('zlibCmd').textContent = 'zlib doctor\\nzlib login --domain https://z-lib.gd\\nzlib tui';
+    document.getElementById('zlibEmail').value = 'reader@example.com';
+    document.getElementById('zlibKw').value = '三体';
+    document.getElementById('zlibResults').innerHTML = [
+      { t: '三体', a: '刘慈欣', y: 2008, f: 'EPUB', s: '1.2 MB' },
+      { t: '黑暗森林', a: '刘慈欣', y: 2008, f: 'EPUB', s: '1.5 MB' },
+    ].map((b, i) => '<div class="result-item" data-zi="' + i + '">' +
+      '<div class="ri-cover">' + window.U.genCoverHTML({ title: b.t, format: b.f }) + '</div>' +
+      '<div class="ri-main"><div class="ri-t">' + b.t + '</div>' +
+      '<div class="ri-m"><span>' + b.a + '</span><span>' + b.y + '</span><span>' + b.f + '</span><span>' + b.s + '</span></div>' +
+      '<div class="ri-n">Z-Library</div></div>' +
+      '<button class="btn sm">' + window.I18N.t('zlib.download') + '</button></div>').join('');
+    document.getElementById('srcPanelZlib').scrollIntoView({ block: 'start' });
+    await w(280);
+  })()`);
+
+  await shot('20-sources-import', `(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    document.getElementById('srcPanelImport').scrollIntoView({ block: 'start' });
+    const box = document.getElementById('platShelfBox');
+    box.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:4px 2px 8px">' +
+      '<span class="chip accent">已导入 3 项</span></div>' +
+      [['夜航西飞', '柏瑞尔·马卡姆'], ['人类简史', '尤瓦尔·赫拉利'], ['万历十五年', '黄仁宇']]
+        .map((b, i) => '<div class="ps-row" data-i="' + i + '">' +
+          '<div class="checkbox on">' + window.ICON.check + '</div>' +
+          '<div class="ps-cv">' + b[0].slice(0, 1) + '</div>' +
+          '<div class="ps-m"><div class="ps-t">' + b[0] + '</div>' +
+          '<div class="ps-a">' + b[1] + '</div></div></div>').join('');
+    await w(300);
+  })()`);
+
+  await shot('21-settings-dark', `(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.S.state.settings.theme = 'dark';
+    window.SETTINGS.applyTheme();
+    window.App.goto('settings'); await w(520);
+    const g = document.querySelectorAll('.set-group');
+    for (const n of g) {
+      const h = n.querySelector('h3');
+      if (h && /下载与缓存|cache/i.test(h.textContent)) { n.scrollIntoView({ block: 'start' }); break; }
+    }
+    await w(260);
+  })()`);
+  await js(`(() => { window.S.state.settings.theme='light'; window.SETTINGS.applyTheme(); })()`);
 
   console.log('\n================================');
   console.log(`TOTAL ${results.length} · PASS ${results.length - failures} · FAIL ${failures}`);

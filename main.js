@@ -13,6 +13,10 @@ const store = require('./lib/store');
 const epub = require('./lib/epub');
 const textlib = require('./lib/text');
 const engine = require('./lib/source-engine');
+const webdav = require('./lib/webdav');
+const smtp = require('./lib/smtp');
+const platforms = require('./lib/platforms');
+const zlib = require('./lib/zlib');
 
 const isMac = process.platform === 'darwin';
 const isDev = !app.isPackaged;
@@ -193,6 +197,8 @@ async function fetchText(url, opts = {}) {
   }
 }
 engine.setNetFetcher(fetchText);
+// WebDAV 复用 Electron 的 net.fetch，自动继承系统代理与证书策略
+webdav.setFetcher((u, o) => net.fetch(u, o));
 
 /* ---------------- IPC ---------------- */
 function registerIpc() {
@@ -221,6 +227,7 @@ function registerIpc() {
     node: process.versions.node,
     dataRoot: store.root(),
     home: os.homedir(),
+    downloads: app.getPath('downloads'),
     dark: nativeTheme.shouldUseDarkColors,
     locale: app.getLocale(),
     cpus: os.cpus().length,
@@ -293,6 +300,7 @@ function registerIpc() {
           author: parsed.author,
           publisher: parsed.publisher,
           language: parsed.language,
+          year: parsed.year || 0,
           intro: parsed.description,
           cover, coverUrl,
           chapters: parsed.chapters.length,
@@ -326,6 +334,11 @@ function registerIpc() {
         format: ext.replace('.', '').toUpperCase() || 'TXT',
         title: base,
         author: '',
+        // 文件名里带年份（如「三体 2008」）时顺手识别，便于按年份筛选
+        year: (() => {
+          const m = base.match(/(?:^|[^0-9])(1[5-9]\d{2}|20\d{2}|21\d{2})(?:[^0-9]|$)/);
+          return m ? Number(m[1]) : 0;
+        })(),
         intro: firstPara.slice(0, 200),
         cover: '',
         chapters: chapters.length,
@@ -709,6 +722,162 @@ function registerIpc() {
 
   /* --- 语言 --- */
   handle('i18n:menu', (labels) => buildMenu(labels));
+
+  /* ================= v1.4.0 下载与缓存管理 ================= */
+  handle('cache:stats', () => {
+    const total = store.diskUsage();
+    const parts = store.breakdown();
+    return {
+      total,
+      parts,
+      downloads: app.getPath('downloads'),
+      tmp: store.p('tmp'),
+      root: store.root(),
+    };
+  });
+  handle('cache:clear', (kinds) => store.clearCache(kinds));
+
+  /* ================= v1.4.0 备份管理 ================= */
+  handle('backup:list', () => store.listBackups());
+  handle('backup:create', async (opts) => {
+    // opts.to: 'file' 让用户自选位置；默认落在资料库 backups/
+    if (opts && opts.to === 'file') {
+      const target = await dialog.showSaveDialog(win, {
+        title: '保存资料库备份',
+        defaultPath: path.join(app.getPath('downloads'),
+          'folio-backup-' + new Date().toISOString().slice(0, 10) + '.zip'),
+        filters: [{ name: 'ZIP', extensions: ['zip'] }],
+      });
+      if (target.canceled || !target.filePath) return null;
+      const r = store.createBackup(target.filePath);
+      return { name: path.basename(target.filePath), path: target.filePath, bytes: r.bytes, files: r.files, external: true };
+    }
+    return store.createBackupLocal();
+  });
+  handle('backup:delete', (name) => store.deleteBackup(name));
+  handle('backup:restore', async (nameOrPath) => {
+    let target = String(nameOrPath || '');
+    if (!target) {
+      const r = await dialog.showOpenDialog(win, {
+        title: '选择备份包',
+        properties: ['openFile'],
+        filters: [{ name: 'ZIP', extensions: ['zip'] }],
+      });
+      if (r.canceled || !r.filePaths[0]) return null;
+      target = r.filePaths[0];
+    } else if (!path.isAbsolute(target)) {
+      target = store.p('backups', path.basename(target));
+    }
+    if (!fs.existsSync(target)) throw new Error('备份包不存在');
+    const r = store.restoreBackup(target);
+    return Object.assign({ path: target }, r);
+  });
+
+  /* ================= v1.4.0 WebDAV ================= */
+  handle('webdav:test', (cfg) => webdav.test(cfg || {}));
+  handle('webdav:list', (cfg) => webdav.list(cfg || {}));
+  handle('webdav:upload', async (cfg) => {
+    const c = cfg || {};
+    await webdav.ensureDir(c, c.dir);
+    const bak = store.createBackupLocal();
+    const buf = fs.readFileSync(bak.path);
+    const up = await webdav.upload(c, bak.name, buf);
+    return Object.assign({ local: bak }, up);
+  });
+  handle('webdav:download', async (cfg, name) => {
+    const c = cfg || {};
+    const buf = await webdav.download(c, name);
+    const local = path.join(store.p('backups'), path.basename(name));
+    fs.mkdirSync(path.dirname(local), { recursive: true });
+    fs.writeFileSync(local, buf);
+    return { name, path: local, bytes: buf.length };
+  });
+  handle('webdav:remove', (cfg, name) => webdav.remove(cfg || {}, name));
+
+  /* ================= v1.4.0 在线下载：写入指定目录 ================= */
+  handle('net:saveToDir', async (payload) => {
+    const { dir, filename, dataUrl, text, bookId } = payload || {};
+    const target = store.resolveDownloadDir(dir, app.getPath('downloads'));
+    const safeName = String(filename || 'folio-download')
+      .replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+    const out = path.join(target, safeName);
+
+    let buf = null;
+    if (dataUrl) {
+      if (/^data:/.test(dataUrl)) {
+        buf = Buffer.from(String(dataUrl).split(',')[1] || '', 'base64');
+      } else if (bookId) {
+        // 内部书源书籍：把已抓取的正文导出为 TXT / EPUB 风格文本
+        const t = store.loadBookText(bookId);
+        if (t && Array.isArray(t.chapters)) {
+          buf = Buffer.from(t.chapters
+            .map((c) => (c.title ? c.title + '\n\n' : '') + (c.text || ''))
+            .join('\n\n\n'), 'utf8');
+        }
+      }
+    } else if (text != null) {
+      buf = Buffer.from(String(text), 'utf8');
+    }
+    if (!buf) throw new Error('没有可写入的内容');
+    fs.writeFileSync(out, buf);
+    return { path: out, dir: target, bytes: buf.length, filename: path.basename(out) };
+  });
+
+  /* ================= v1.4.0 其他平台导入 ================= */
+  handle('platform:list', () => platforms.list());
+  handle('platform:qrStart', (id) => platforms.qrStart(id));
+  handle('platform:qrPoll', (id, ticket) => platforms.qrPoll(id, ticket));
+  handle('platform:shelf', (id, cookie) => platforms.shelf(id, cookie));
+  handle('platform:tracks', (id, albumId, cookie) => platforms.tracks(id, albumId, cookie));
+
+  /* ================= v1.4.0 Kindle SMTP ================= */
+  handle('smtp:verify', (cfg) => smtp.verify(cfg || {}));
+  handle('smtp:send', async (cfg) => {
+    const c = Object.assign({}, cfg || {});
+    // 附件可以直接给本机文件路径，由主进程读取，避免把大文件 base64 传过 IPC
+    if (c.attachmentPath) {
+      const abs = String(c.attachmentPath);
+      if (!fs.existsSync(abs)) throw new Error('附件不存在：' + abs);
+      const st = fs.statSync(abs);
+      if (st.size > 50 * 1024 * 1024) throw new Error('附件超过 50 MB，Kindle 网关可能拒收');
+      c.attachment = { filename: path.basename(abs), data: fs.readFileSync(abs) };
+      delete c.attachmentPath;
+    } else if (c.bookId) {
+      const t = store.loadBookText(c.bookId);
+      if (!t || !Array.isArray(t.chapters)) throw new Error('找不到这本书的正文');
+      const content = t.chapters
+        .map((ch) => (ch.title ? ch.title + '\n\n' : '') + (ch.text || ''))
+        .join('\n\n\n');
+      c.attachment = {
+        filename: (c.bookTitle || 'folio-book').replace(/[^\w\u4e00-\u9fa5.-]/g, '_') + '.txt',
+        data: Buffer.from(content, 'utf8'),
+      };
+      c.text = c.text || ('Folio 推送：' + (c.bookTitle || ''));
+      delete c.bookId; delete c.bookTitle;
+    }
+    return smtp.send(c);
+  });
+
+  /* ================= v1.4.0 Z-Library ================= */
+  handle('zlib:doctor', (extraDomains) => zlib.doctor(extraDomains));
+  handle('zlib:login', (domain, email, password) => zlib.login(domain, email, password));
+  handle('zlib:search', (domain, keyword, opts) => zlib.search(domain, keyword, opts || {}));
+  handle('zlib:detail', (domain, book) => zlib.detail(domain, book));
+  handle('zlib:download', async (payload) => {
+    const { domain, book, cookie, dir, concurrency = 1 } = payload || {};
+    const r = await zlib.download(domain, book, { cookie });
+    const target = store.resolveDownloadDir(dir, app.getPath('downloads'));
+    let filename = r.filename;
+    if (!filename) {
+      const ext = (book && book.format ? String(book.format).toLowerCase() : 'epub');
+      filename = String((book && book.title) || 'zlib-book')
+        .replace(/[\\/:*?"<>|]/g, '_').slice(0, 100) + '.' + (ext || 'epub');
+    }
+    const out = path.join(target, filename);
+    fs.writeFileSync(out, r.buffer);
+    void concurrency;
+    return { path: out, dir: target, filename, bytes: r.buffer.length, contentType: r.contentType, via: r.via };
+  });
 }
 
 /* ---------------- 应用菜单 ---------------- */
@@ -834,6 +1003,32 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   if (!isMac) app.quit();
+});
+
+/* WebDAV 自动同步：退出前上传一次（仅在用户开启且已配置时）
+   读的是磁盘上的 index.json，避免依赖渲染进程是否还活着。 */
+let autoSyncDone = false;
+app.on('before-quit', (e) => {
+  if (autoSyncDone) return;
+  let cfg = null;
+  try {
+    const idx = store.loadIndex();
+    cfg = idx && idx.settings && idx.settings.webdav;
+  } catch (_) {}
+  if (!cfg || !cfg.auto || !cfg.url) return;
+  autoSyncDone = true;
+  e.preventDefault();
+  (async () => {
+    try {
+      await webdav.ensureDir(cfg, cfg.dir);
+      const bak = store.createBackupLocal('autosync');
+      await webdav.upload(cfg, bak.name, fs.readFileSync(bak.path));
+    } catch (err) {
+      console.error('[folio] webdav autosync failed:', err && err.message);
+    } finally {
+      app.exit(0);
+    }
+  })();
 });
 
 app.on('web-contents-created', (_e, contents) => {

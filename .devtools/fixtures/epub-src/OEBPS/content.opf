@@ -5,6 +5,7 @@
     <dc:creator>柏瑞尔·马卡姆</dc:creator>
     <dc:publisher>Folio Test Press</dc:publisher>
     <dc:language>zh-CN</dc:language>
+    <dc:date>2021-05-18T00:00:00Z</dc:date>
     <dc:description>一本用于验证 EPUB 解析的样例书。</dc:description>
     <meta name="cover" content="cover-img"/>
   </metadata>

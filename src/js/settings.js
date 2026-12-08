@@ -292,8 +292,209 @@
 
     refreshWallpaperUI();
     refreshStorage();
+    refreshDownload();
+    refreshCache();
+    refreshBackups();
+    refreshWebdav();
     refreshAbout();
   };
+
+  /* ================= v1.4.0 下载与缓存管理 ================= */
+  let cacheCache = null;
+
+  function dlDir() {
+    const st = S.state.settings;
+    if (!st.download || typeof st.download !== 'object') st.download = { dir: '', concurrency: 4 };
+    return st.download;
+  }
+
+  async function refreshDownload() {
+    const d = dlDir();
+    const sys = S.state.sys || {};
+    const shown = d.dir || (sys.downloads || '') || '—';
+    $('#dlDirText').textContent = shown;
+    $('#dlDirText').title = shown;
+    $('#dlDirReset').disabled = !d.dir;
+    const rng = $('#dlConcurrency');
+    rng.value = d.concurrency || 4;
+    $('#dlConcurrencyVal').textContent = rng.value;
+  }
+
+  async function refreshCache() {
+    const r = await window.folio.cacheStats();
+    if (!r.ok) return;
+    cacheCache = r.data;
+    const LABEL = {
+      tmp: 'set.cache.tmp', comics: 'set.cache.comics', avatars: 'set.cache.thumbs',
+      books: 'set.cache.books', covers: 'set.cache.covers', audio: 'set.cache.audio',
+      text: 'set.cache.text', fonts: 'set.cache.fonts', wallpapers: 'set.cache.wallpapers',
+    };
+    const ORDER = ['tmp', 'comics', 'avatars', 'covers', 'books', 'text', 'audio', 'fonts', 'wallpapers'];
+    const parts = r.data.parts || {};
+    $('#cacheGrid').innerHTML = ORDER.filter((k) => LABEL[k]).map((k) => {
+      const v = parts[k] || { bytes: 0, files: 0 };
+      const clearable = k === 'tmp' || k === 'comics' || k === 'avatars';
+      return `<div class="cache-cell" data-kind="${k}" ${clearable ? 'data-clearable="1"' : ''}>
+        <div class="ck">${esc(t(LABEL[k]))}</div>
+        <div class="cv">${esc(U.fmtBytes(v.bytes || 0))}</div>
+        <div class="cf">${v.files || 0} ${esc(t('set.filesShort'))}${clearable ? ' · ' + esc(t('set.clearable')) : ''}</div>
+      </div>`;
+    }).join('');
+    $('#cacheTotalText').textContent = t('set.cacheTotal', {
+      size: U.fmtBytes((r.data.total && r.data.total.total) || 0),
+      files: (r.data.total && r.data.total.files) || 0,
+    });
+    $$('#cacheGrid [data-clearable]').forEach((n) => {
+      n.addEventListener('click', async () => {
+        const kind = n.dataset.kind;
+        const ok = await UI.confirm(t('set.cacheClearConfirm', { name: t(LABEL[kind] || kind) }));
+        if (!ok) return;
+        const cr = await window.folio.clearCache([kind]);
+        if (cr.ok) {
+          UI.toast(t('set.cacheCleared', { size: U.fmtBytes(cr.data.bytes || 0) }));
+          refreshCache(); refreshStorage();
+        } else UI.toast(t('msg.err', { msg: cr.error }), 'err');
+      });
+    });
+  }
+
+  /* ================= v1.4.0 备份管理 ================= */
+  async function refreshBackups() {
+    const r = await window.folio.listBackups();
+    const box = $('#bakList');
+    if (!r.ok) { box.innerHTML = `<div class="bak-empty">${esc(r.error)}</div>`; return; }
+    const list = r.data || [];
+    if (!list.length) {
+      box.innerHTML = `<div class="bak-empty">${esc(t('set.backupEmpty'))}</div>`;
+      return;
+    }
+    box.innerHTML = list.map((b) => `
+      <div class="bak-row" data-name="${esc(b.name)}">
+        <div class="bi">${ICON.check}</div>
+        <div class="bm">
+          <div class="bn">${esc(b.name)}</div>
+          <div class="bs">${esc(U.fmtBytes(b.bytes))} · ${esc(U.fmtDate ? U.fmtDate(b.createdAt) : new Date(b.createdAt).toLocaleString())}</div>
+        </div>
+        <button class="btn ghost sm" data-restore="1">${esc(t('set.backupRestore'))}</button>
+        <button class="icon-btn" data-delbak="1" title="${esc(t('shelf.menu.delete'))}">${ICON.trash}</button>
+      </div>`).join('');
+
+    $$('#bakList [data-restore]').forEach((n) => n.addEventListener('click', async (e) => {
+      const row = e.target.closest('.bak-row');
+      const name = row.dataset.name;
+      const ok = await UI.confirm(t('set.backupRestoreConfirm', { name }));
+      if (!ok) return;
+      const rr = await window.folio.restoreBackup(name);
+      if (!rr.ok) { UI.toast(t('msg.err', { msg: rr.error }), 'err'); return; }
+      UI.toast(t('set.backupRestored', { n: (rr.data && rr.data.restored) || 0 }));
+      setTimeout(() => location.reload(), 700);
+    }));
+    $$('#bakList [data-delbak]').forEach((n) => n.addEventListener('click', async (e) => {
+      const row = e.target.closest('.bak-row');
+      const name = row.dataset.name;
+      const ok = await UI.confirm(t('set.backupDeleteConfirm', { name }));
+      if (!ok) return;
+      await window.folio.deleteBackup(name);
+      refreshBackups();
+    }));
+  }
+
+  /* ================= v1.4.0 WebDAV ================= */
+  function wdCfg() {
+    const st = S.state.settings;
+    if (!st.webdav || typeof st.webdav !== 'object') {
+      st.webdav = { url: '', user: '', pass: '', dir: '/Folio', auto: false, lastSyncAt: 0 };
+    }
+    return st.webdav;
+  }
+
+  function wdReadForm() {
+    const c = wdCfg();
+    c.url = $('#wdUrl').value.trim();
+    c.user = $('#wdUser').value.trim();
+    c.pass = $('#wdPass').value;
+    c.dir = $('#wdDir').value.trim() || '/Folio';
+    S.saveSettings();
+    return c;
+  }
+
+  function wdState(msg, kind) {
+    const n = $('#wdState');
+    if (!n) return;
+    n.textContent = msg || '—';
+    n.style.color = kind === 'err' ? '#d93025' : (kind === 'ok' ? 'var(--accent)' : '');
+  }
+
+  async function refreshWebdav() {
+    const c = wdCfg();
+    $('#wdUrl').value = c.url || '';
+    $('#wdUser').value = c.user || '';
+    $('#wdPass').value = c.pass || '';
+    $('#wdDir').value = c.dir || '/Folio';
+    $('#wdAuto').classList.toggle('on', !!c.auto);
+    if (c.lastSyncAt) {
+      wdState(t('set.webdavLastSync', {
+        time: new Date(c.lastSyncAt).toLocaleString(),
+      }), 'ok');
+    } else if (!c.url) {
+      wdState(t('set.webdavNotConfigured'));
+    } else {
+      wdState(t('set.webdavConfigured'));
+    }
+    // 远端列表：未配置时只显示提示，避免无谓请求
+    const box = $('#wdList');
+    if (!c.url) {
+      box.innerHTML = `<div class="bak-empty">${esc(t('set.webdavNotConfigured'))}</div>`;
+    }
+  }
+
+  async function wdLoadRemote() {
+    const c = wdReadForm();
+    if (!c.url) { UI.toast(t('set.webdavNotConfigured'), 'err'); return; }
+    const box = $('#wdList');
+    box.innerHTML = `<div class="bak-empty"><span class="spinner"></span></div>`;
+    const r = await window.folio.webdavList(c);
+    if (!r.ok) {
+      box.innerHTML = `<div class="bak-empty">${esc(r.error || '—')}</div>`;
+      wdState(t('set.webdavFail', { msg: r.error || '' }), 'err');
+      return;
+    }
+    const list = (r.data || []).filter((x) => /\.zip$/i.test(x.name));
+    if (!list.length) {
+      box.innerHTML = `<div class="bak-empty">${esc(t('set.webdavEmpty'))}</div>`;
+      wdState(t('set.webdavOk'), 'ok');
+      return;
+    }
+    box.innerHTML = list.map((b) => `
+      <div class="bak-row" data-name="${esc(b.name)}">
+        <div class="bi">${ICON.globe}</div>
+        <div class="bm">
+          <div class="bn">${esc(b.name)}</div>
+          <div class="bs">${esc(U.fmtBytes(b.bytes))} · ${esc(b.modified || '')}</div>
+        </div>
+        <button class="btn ghost sm" data-pull="1">${esc(t('set.webdavPull'))}</button>
+        <button class="icon-btn" data-rmremote="1" title="${esc(t('shelf.menu.delete'))}">${ICON.trash}</button>
+      </div>`).join('');
+    wdState(t('set.webdavOk'), 'ok');
+
+    $$('#wdList [data-pull]').forEach((n) => n.addEventListener('click', async (e) => {
+      const name = e.target.closest('.bak-row').dataset.name;
+      const ok = await UI.confirm(t('set.webdavPullConfirm', { name }));
+      if (!ok) return;
+      const rr = await window.folio.webdavDownload(c, name);
+      if (!rr.ok) { UI.toast(t('msg.err', { msg: rr.error }), 'err'); return; }
+      UI.toast(t('set.webdavPulled', { name }));
+      refreshBackups();
+    }));
+    $$('#wdList [data-rmremote]').forEach((n) => n.addEventListener('click', async (e) => {
+      const name = e.target.closest('.bak-row').dataset.name;
+      const ok = await UI.confirm(t('set.webdavRemoveConfirm', { name }));
+      if (!ok) return;
+      const rr = await window.folio.webdavRemove(c, name);
+      if (!rr.ok) { UI.toast(t('msg.err', { msg: rr.error }), 'err'); return; }
+      wdLoadRemote();
+    }));
+  }
 
   async function refreshStorage() {
     const r = await window.folio.diskUsage();
@@ -308,9 +509,9 @@
   async function refreshAbout() {
     const sys = S.state.sys;
     $('#dataRoot').textContent = sys.dataRoot || '—';
-    $('#aboutVer').textContent = 'v' + (sys.version || '1.3.0');
+    $('#aboutVer').textContent = 'v' + (sys.version || '1.4.0');
     const rows = [
-      ['set.version', 'v' + (sys.version || '1.3.0')],
+      ['set.version', 'v' + (sys.version || '1.4.0')],
       ['set.platform', `${sys.platform === 'darwin' ? 'macOS' : 'Windows'} · ${sys.arch}`],
       ['set.backend', t('set.backend.local')],
       ['set.engine', `Electron ${sys.electron || '—'}`],
@@ -456,6 +657,129 @@
         sources: S.sources(), settings: S.state.settings,
       });
       if (r.ok) UI.toast(t('msg.exported', { path: target.split(/[\\/]/).pop() }));
+    });
+
+    /* ---------- v1.4.0 下载与缓存 ---------- */
+    $('#dlDirPick').addEventListener('click', async () => {
+      const dir = await window.folio.pickDir({ title: t('set.downloadDir.pick') });
+      if (!dir) return;
+      dlDir().dir = dir;
+      S.saveSettings();
+      refreshDownload();
+      UI.toast(t('msg.saved'));
+    });
+    $('#dlDirReset').addEventListener('click', () => {
+      dlDir().dir = '';
+      S.saveSettings();
+      refreshDownload();
+      UI.toast(t('msg.saved'));
+    });
+    $('#dlDirReveal').addEventListener('click', async () => {
+      const d = dlDir();
+      const target = d.dir || (S.state.sys && S.state.sys.downloads) || '';
+      if (target) window.folio.openPath(target);
+    });
+    $('#dlConcurrency').addEventListener('input', (e) => {
+      dlDir().concurrency = Number(e.target.value);
+      $('#dlConcurrencyVal').textContent = e.target.value;
+      S.saveSettings();
+    });
+    $('#cacheReveal').addEventListener('click', () => {
+      if (cacheCache && cacheCache.tmp) window.folio.openPath(cacheCache.tmp);
+      else window.folio.openPath(S.state.sys.dataRoot || '');
+    });
+    $('#cacheClearTmp').addEventListener('click', async () => {
+      const r = await window.folio.clearCache(['tmp']);
+      if (r.ok) {
+        UI.toast(t('set.cacheCleared', { size: U.fmtBytes(r.data.bytes || 0) }));
+        refreshCache(); refreshStorage();
+      }
+    });
+    $('#cacheClearAll').addEventListener('click', async () => {
+      const ok = await UI.confirm(t('set.cacheClearAllConfirm'));
+      if (!ok) return;
+      const r = await window.folio.clearCache(['tmp', 'comics', 'avatars']);
+      if (r.ok) {
+        UI.toast(t('set.cacheCleared', { size: U.fmtBytes(r.data.bytes || 0) }));
+        refreshCache(); refreshStorage();
+      } else UI.toast(t('msg.err', { msg: r.error }), 'err');
+    });
+
+    /* ---------- v1.4.0 备份 ---------- */
+    const doBackup = async (to) => {
+      UI.job(t('set.backupWorking'), 40);
+      const r = await window.folio.createBackup({ to });
+      UI.jobEnd();
+      if (!r.ok) { UI.toast(t('msg.err', { msg: r.error }), 'err'); return; }
+      if (!r.data) return;   // 取消另存为
+      UI.toast(t('set.backupDone', { size: U.fmtBytes(r.data.bytes || 0) }));
+      refreshBackups();
+    };
+    $('#bakCreateLocal').addEventListener('click', () => doBackup('local'));
+    $('#bakCreateFile').addEventListener('click', () => doBackup('file'));
+    $('#bakRefresh').addEventListener('click', refreshBackups);
+    $('#bakRestoreFile').addEventListener('click', async () => {
+      const ok = await UI.confirm(t('set.backupRestoreConfirm', { name: t('set.backupRestorePick') }));
+      if (!ok) return;
+      const r = await window.folio.restoreBackup('');
+      if (!r.ok) { UI.toast(t('msg.err', { msg: r.error }), 'err'); return; }
+      if (!r.data) return;
+      UI.toast(t('set.backupRestored', { n: r.data.restored || 0 }));
+      setTimeout(() => location.reload(), 700);
+    });
+
+    /* ---------- v1.4.0 WebDAV ---------- */
+    ['#wdUrl', '#wdUser', '#wdPass', '#wdDir'].forEach((sel) => {
+      $(sel).addEventListener('change', () => {
+        const c = wdReadForm();
+        if (!c.url) wdState(t('set.webdavNotConfigured'));
+        else wdState(t('set.webdavConfigured'));
+      });
+    });
+    $('#wdAuto').addEventListener('click', () => {
+      const c = wdCfg();
+      c.auto = !c.auto;
+      $('#wdAuto').classList.toggle('on', c.auto);
+      S.saveSettings();
+    });
+    $('#wdTest').addEventListener('click', async () => {
+      const c = wdReadForm();
+      if (!c.url) { UI.toast(t('set.webdavNotConfigured'), 'err'); return; }
+      const btn = $('#wdTest');
+      btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>`;
+      wdState(t('set.webdavTesting'));
+      const r = await window.folio.webdavTest(c);
+      btn.disabled = false; btn.textContent = t('set.webdavTest');
+      if (r.ok) {
+        wdState(t('set.webdavOk') + (r.data && r.data.dav ? ' · WebDAV' : ''), 'ok');
+        UI.toast(t('set.webdavOk'));
+      } else {
+        wdState(t('set.webdavFail', { msg: r.error || '' }), 'err');
+        UI.toast(t('set.webdavFail', { msg: r.error || '' }), 'err');
+      }
+    });
+    $('#wdRefresh').addEventListener('click', wdLoadRemote);
+    $('#wdUpload').addEventListener('click', async () => {
+      const c = wdReadForm();
+      if (!c.url) { UI.toast(t('set.webdavNotConfigured'), 'err'); return; }
+      const btn = $('#wdUpload');
+      btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>`;
+      UI.job(t('set.webdavUploading'), 30);
+      const r = await window.folio.webdavUpload(c);
+      UI.jobEnd();
+      btn.disabled = false; btn.textContent = t('set.webdavUpload');
+      if (!r.ok) {
+        UI.toast(t('set.webdavFail', { msg: r.error || '' }), 'err');
+        wdState(t('set.webdavFail', { msg: r.error || '' }), 'err');
+        return;
+      }
+      const cc = wdCfg();
+      cc.lastSyncAt = Date.now();
+      S.saveSettings();
+      wdState(t('set.webdavLastSync', { time: new Date().toLocaleString() }), 'ok');
+      UI.toast(t('set.webdavUploaded', { name: (r.data && r.data.name) || '' }));
+      refreshBackups();
+      wdLoadRemote();
     });
   };
 

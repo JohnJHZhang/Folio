@@ -90,7 +90,7 @@
         <div class="author-box">
           <div class="au-line">
             <span class="au-copy">©</span><span class="au-id">JohnJHZhang</span>
-            <span class="au-ver" id="appVersion">v1.3.0</span>
+            <span class="au-ver" id="appVersion">v1.4.0</span>
           </div>
           <a class="au-link" id="auGithub" href="https://github.com/JohnJHZhang" title="https://github.com/JohnJHZhang">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.87-.01-1.71-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.86.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.4 9.4 0 0 1 2.5-.34c.85 0 1.71.12 2.5.34 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.35 4.8-4.58 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.69.49A10.02 10.02 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/></svg>
@@ -171,6 +171,31 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
               </button>
             </div>
+            <!-- 年份 / 语言 / 格式 筛选 + 排序 -->
+            <div class="search-filters" id="searchFilters">
+              <label class="sf-item">
+                <span class="sf-lbl" data-i18n="search.year">年份</span>
+                <select class="select sf-sel" id="sfYear"></select>
+              </label>
+              <label class="sf-item">
+                <span class="sf-lbl" data-i18n="search.lang">语言</span>
+                <select class="select sf-sel" id="sfLang"></select>
+              </label>
+              <label class="sf-item">
+                <span class="sf-lbl" data-i18n="search.format">格式</span>
+                <select class="select sf-sel" id="sfFormat"></select>
+              </label>
+              <div class="sf-spacer"></div>
+              <label class="sf-item">
+                <span class="sf-lbl" data-i18n="search.sort">排序</span>
+                <select class="select sf-sel" id="sfSort"></select>
+              </label>
+              <button class="icon-btn" id="sfDir" title="切换升降序">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M12 20l-4.2-4.2M12 20l4.2-4.2"/></svg>
+              </button>
+              <button class="btn ghost sm" id="sfReset" data-i18n="search.reset">重置</button>
+            </div>
+            <div class="search-facet-line" id="searchFacets"></div>
           </div>
           <div id="searchBody"></div>
         </div>
@@ -290,6 +315,118 @@
               </button>
             </div>
             <div id="srcResults"></div>
+          </div>
+
+          <!-- ============ v1.4.0 Z-Library 账号 ============ -->
+          <div class="src-panel on" id="srcPanelZlib">
+            <div class="section-head" style="margin:0 0 10px">
+              <div>
+                <h2 style="font-size:13.5px" data-i18n="zlib.title">Z-Library 账号</h2>
+                <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="zlib.desc">先检测当前网络可用的镜像域名，选定后登录并检索下载。</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center">
+                <span class="chip" id="zlibState"></span>
+                <button class="btn ghost sm" id="zlibDoctor" data-i18n="zlib.doctor">检测可用域名</button>
+              </div>
+            </div>
+
+            <div class="zb-wrap">
+              <div class="zb-domains" id="zlibDomains"></div>
+
+              <details class="zb-details">
+                <summary data-i18n="zlib.cmdHint">等效命令：</summary>
+                <div class="zb-cmd" id="zlibCmd">zlib doctor
+zlib login --domain &lt;检测结果&gt;
+zlib tui</div>
+              </details>
+
+              <div class="zb-form">
+                <input class="text" id="zlibEmail" type="text" data-i18n-ph="zlib.email" placeholder="邮箱" autocomplete="off">
+                <input class="text" id="zlibPass" type="password" data-i18n-ph="zlib.password" placeholder="密码" autocomplete="off">
+                <div class="full" style="display:flex;gap:8px;align-items:center">
+                  <button class="btn primary sm" id="zlibLogin" data-i18n="zlib.login">登录</button>
+                  <button class="btn ghost sm hide" id="zlibLogout" data-i18n="zlib.logout">退出登录</button>
+                  <div class="tb-spacer"></div>
+                  <span class="chip" id="zlibDomainChip"></span>
+                </div>
+              </div>
+
+              <div class="src-search" style="margin-top:2px">
+                <div class="head">
+                  <input id="zlibKw" type="text" data-i18n-ph="zlib.searchPlaceholder" placeholder="书名、作者或 ISBN">
+                  <button class="btn primary" id="zlibSearchBtn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+                    <span data-i18n="zlib.search">搜索并下载</span>
+                  </button>
+                </div>
+                <div id="zlibResults"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ============ v1.4.0 其他平台导入 ============ -->
+          <div class="src-panel on" id="srcPanelImport">
+            <div class="section-head" style="margin:0 0 10px">
+              <div>
+                <h2 style="font-size:13.5px" data-i18n="import.title">其他平台导入</h2>
+                <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="import.desc">通过扫码登录把其他平台的书籍或音频书目同步到本机；Kindle 支持 SMTP 推送。</p>
+              </div>
+            </div>
+
+            <div class="plat-grid" id="platGrid"></div>
+
+            <!-- 扫码区 -->
+            <div class="qr-box hide" id="qrBox">
+              <div class="qr-img" id="qrImg"></div>
+              <div class="qr-side">
+                <div class="qr-state" id="qrState"></div>
+                <div class="qr-hint" id="qrHint" data-i18n="import.scanTip"></div>
+                <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+                  <button class="btn ghost sm" id="qrRefresh" data-i18n="import.refreshQr">刷新二维码</button>
+                  <button class="btn ghost sm" id="qrCookieMode" data-i18n="import.cookieMode">改用 Cookie</button>
+                  <button class="btn ghost sm" id="platShelf" data-i18n="import.shelf">读取书架</button>
+                </div>
+                <div class="hide" id="cookieBox" style="margin-top:9px">
+                  <input class="text" id="platCookie" type="text" data-i18n-ph="import.cookieHint" placeholder="粘贴浏览器中的 Cookie" style="width:100%">
+                  <button class="btn sm" id="platCookieOk" style="margin-top:7px" data-i18n="import.useCookie">用 Cookie 登录</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="plat-shelf" id="platShelfBox"></div>
+
+            <!-- Kindle SMTP -->
+            <div class="set-card" style="margin-top:14px">
+              <div class="set-row" style="border-top:none">
+                <div class="lab">
+                  <div class="t" data-i18n="import.kindle">Kindle 推送</div>
+                  <div class="d" data-i18n="import.kindleDesc">SMTP 配置与发送</div>
+                </div>
+                <div class="ctl"><div class="switch" id="kdEnabled"></div></div>
+              </div>
+              <div class="set-row" style="display:block;padding-top:4px">
+                <div class="smtp-presets" id="kdPresets"></div>
+                <div class="smtp-form">
+                  <input class="text" id="kdHost" type="text" data-i18n-ph="import.kindleServer" placeholder="smtp.qq.com">
+                  <input class="text" id="kdPort" type="number" placeholder="465">
+                  <input class="text" id="kdUser" type="text" data-i18n-ph="import.kindleUser" placeholder="you@kindle.com" autocomplete="off">
+                  <input class="text" id="kdPass" type="password" data-i18n-ph="import.kindlePass" placeholder="授权码" autocomplete="off">
+                  <input class="text full" id="kdTo" type="text" data-i18n-ph="import.kindleTo" placeholder="xxx@kindle.com" autocomplete="off">
+                  <input class="text full" id="kdFromName" type="text" data-i18n-ph="import.kindleFromName" placeholder="Folio">
+                  <label class="full" style="display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-2)">
+                    <input type="checkbox" id="kdSecure" checked>
+                    <span data-i18n="import.kindleSecure">使用 SSL/TLS（465）</span>
+                  </label>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="lab"><div class="d" id="kdState" data-i18n="import.sendHint">推送前会先把书籍正文打包为 TXT 附件，Kindle 网关一般要求 .txt / .epub。</div></div>
+                <div class="ctl">
+                  <button class="btn ghost sm" id="kdVerify" data-i18n="import.verify">测试服务器</button>
+                  <button class="btn sm" id="kdSend" data-i18n="import.send">发送到 Kindle</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -502,6 +639,127 @@
               </div>
             </div>
 
+            <!-- 下载与缓存管理 -->
+            <div class="set-group">
+              <h3 data-i18n="set.download">下载与缓存</h3>
+              <div class="set-card">
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.downloadDir">下载目录</div>
+                    <div class="d mono" id="dlDirText" style="font-size:10.5px;word-break:break-all">—</div>
+                  </div>
+                  <div class="ctl">
+                    <button class="btn ghost sm" id="dlDirReveal" data-i18n="detail.reveal">在文件夹中显示</button>
+                    <button class="btn ghost sm" id="dlDirReset" data-i18n="set.downloadDir.reset">恢复默认</button>
+                    <button class="btn sm" id="dlDirPick" data-i18n="set.downloadDir.pick">选择目录</button>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.downloadConcurrency">并发下载数</div>
+                    <div class="d" data-i18n="set.downloadConcurrencyDesc">同时抓取的章节数，网络较差时调低更稳定</div>
+                  </div>
+                  <div class="ctl">
+                    <input type="range" id="dlConcurrency" min="1" max="8" value="4">
+                    <span class="rng-val" id="dlConcurrencyVal">4</span>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.cacheParts">缓存分区</div>
+                    <div class="d" id="cachePartsText" data-i18n="set.cachePartsDesc">按目录统计占用，可单独清理中转与解包缓存</div>
+                  </div>
+                  <div class="ctl"><button class="btn ghost sm" id="cacheReveal" data-i18n="set.cacheReveal">打开缓存目录</button></div>
+                </div>
+                <div class="cache-grid" id="cacheGrid"></div>
+                <div class="set-row" style="border:none">
+                  <div class="lab"><div class="d" id="cacheTotalText">—</div></div>
+                  <div class="ctl">
+                    <button class="btn ghost sm" id="cacheClearTmp" data-i18n="set.cacheClearTmp">清理中转文件</button>
+                    <button class="btn sm" id="cacheClearAll" data-i18n="set.cacheClearAll">清理全部缓存</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 备份管理 -->
+            <div class="set-group">
+              <h3 data-i18n="set.backup2">备份管理</h3>
+              <div class="set-card">
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.backupCreate">创建完整备份</div>
+                    <div class="d" data-i18n="set.backupCreateDesc">把索引、正文、封面、字体与音频整体打包为 zip，可迁移到另一台设备。</div>
+                  </div>
+                  <div class="ctl">
+                    <button class="btn ghost sm" id="bakCreateLocal" data-i18n="set.backupLocal">备份到资料库</button>
+                    <button class="btn sm" id="bakCreateFile" data-i18n="set.backupSaveAs">另存为…</button>
+                  </div>
+                </div>
+                <div class="bak-list" id="bakList"></div>
+                <div class="set-row" style="border:none">
+                  <div class="lab"><div class="d" data-i18n="set.backupRestoreTip">还原会用备份包内容覆盖当前资料库，请先确认已备份最新数据。</div></div>
+                  <div class="ctl">
+                    <button class="btn ghost sm" id="bakRestoreFile" data-i18n="set.backupRestorePick">从文件还原…</button>
+                    <button class="btn ghost sm" id="bakRefresh" data-i18n="set.refresh">刷新</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- WebDAV 管理 -->
+            <div class="set-group">
+              <h3 data-i18n="set.webdav">WebDAV 管理</h3>
+              <div class="set-card">
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.webdavUrl">服务器地址</div>
+                    <div class="d" data-i18n="set.webdavUrlDesc">支持坚果云、Nextcloud、群晖等兼容 WebDAV 的服务</div>
+                  </div>
+                  <div class="ctl" style="flex:1 1 300px;max-width:340px">
+                    <input class="text" id="wdUrl" type="text" placeholder="https://dav.jianguoyun.com/dav">
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.webdavUser">账号</div></div>
+                  <div class="ctl" style="flex:1 1 300px;max-width:340px">
+                    <input class="text" id="wdUser" type="text" data-i18n-ph="set.webdavUserHint" placeholder="邮箱或用户名" autocomplete="off">
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.webdavPass">密码 / 应用密码</div></div>
+                  <div class="ctl" style="flex:1 1 300px;max-width:340px">
+                    <input class="text" id="wdPass" type="password" data-i18n-ph="set.webdavPassHint" placeholder="建议使用应用专用密码" autocomplete="off">
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.webdavDir">远端目录</div></div>
+                  <div class="ctl" style="flex:1 1 300px;max-width:340px">
+                    <input class="text" id="wdDir" type="text" placeholder="/Folio">
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.webdavAuto">自动同步</div>
+                    <div class="d" data-i18n="set.webdavAutoDesc">每次退出前自动上传一次备份</div>
+                  </div>
+                  <div class="ctl"><div class="switch" id="wdAuto"></div></div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="d" id="wdState">—</div></div>
+                  <div class="ctl">
+                    <button class="btn ghost sm" id="wdTest" data-i18n="set.webdavTest">测试连接</button>
+                    <button class="btn ghost sm" id="wdRefresh" data-i18n="set.webdavList">刷新远端</button>
+                    <button class="btn sm" id="wdUpload" data-i18n="set.webdavUpload">立即上传</button>
+                  </div>
+                </div>
+                <div class="bak-list" id="wdList"></div>
+                <div class="set-row" style="border:none">
+                  <div class="lab"><div class="d" data-i18n="set.webdavTip">上传会先做一次完整本地备份，再推送到远端目录。</div></div>
+                </div>
+              </div>
+            </div>
+
             <!-- 关于 -->
             <div class="set-group">
               <h3 data-i18n="set.about">关于</h3>
@@ -509,7 +767,7 @@
                 <div class="about-card">
                   <div class="about-logo">F</div>
                   <div class="about-name">Folio</div>
-                  <div class="about-ver" id="aboutVer">v1.3.0</div>
+                  <div class="about-ver" id="aboutVer">v1.4.0</div>
                   <div class="about-desc" data-i18n="set.privacy">所有书籍与设置均保存在本机，不上传任何数据。</div>
                   <div class="about-meta" id="aboutMeta"></div>
                 </div>
@@ -752,6 +1010,8 @@
 <script src="js/audiobook.js"></script>
 <script src="js/privacy.js"></script>
 <script src="js/sources.js"></script>
+<script src="js/zlib.js"></script>
+<script src="js/importer.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/app.js"></script>
 </body>

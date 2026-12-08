@@ -75,6 +75,42 @@ contextBridge.exposeInMainWorld('folio', {
   exportJson: (p, o) => invoke('export:json', p, o),
   exportCopy: (p, b64) => invoke('export:copyBuffer', p, b64),
 
+  // v1.4.0：下载与缓存管理
+  cacheStats: () => invoke('cache:stats'),
+  clearCache: (kinds) => invoke('cache:clear', kinds),
+  saveToDir: (payload) => invoke('net:saveToDir', payload),
+
+  // v1.4.0：备份管理
+  listBackups: () => invoke('backup:list'),
+  createBackup: (opts) => invoke('backup:create', opts),
+  deleteBackup: (name) => invoke('backup:delete', name),
+  restoreBackup: (name) => invoke('backup:restore', name),
+
+  // v1.4.0：WebDAV
+  webdavTest: (cfg) => invoke('webdav:test', cfg),
+  webdavList: (cfg) => invoke('webdav:list', cfg),
+  webdavUpload: (cfg) => invoke('webdav:upload', cfg),
+  webdavDownload: (cfg, name) => invoke('webdav:download', cfg, name),
+  webdavRemove: (cfg, name) => invoke('webdav:remove', cfg, name),
+
+  // v1.4.0：第三方平台导入
+  platformList: () => invoke('platform:list'),
+  platformQrStart: (id) => invoke('platform:qrStart', id),
+  platformQrPoll: (id, ticket) => invoke('platform:qrPoll', id, ticket),
+  platformShelf: (id, cookie) => invoke('platform:shelf', id, cookie),
+  platformTracks: (id, albumId, cookie) => invoke('platform:tracks', id, albumId, cookie),
+
+  // v1.4.0：Kindle / SMTP
+  smtpVerify: (cfg) => invoke('smtp:verify', cfg),
+  smtpSend: (cfg) => invoke('smtp:send', cfg),
+
+  // v1.4.0：Z-Library
+  zlibDoctor: (extra) => invoke('zlib:doctor', extra),
+  zlibLogin: (domain, email, pass) => invoke('zlib:login', domain, email, pass),
+  zlibSearch: (domain, kw, opts) => invoke('zlib:search', domain, kw, opts),
+  zlibDetail: (domain, book) => invoke('zlib:detail', domain, book),
+  zlibDownload: (payload) => invoke('zlib:download', payload),
+
   // 菜单 / 事件
   setMenuLabels: (l) => invoke('i18n:menu', l),
   onMenu: (cb) => on('menu:action', cb),
