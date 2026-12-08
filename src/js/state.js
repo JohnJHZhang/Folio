@@ -41,6 +41,8 @@
       sortKey: 'relevance',
       sortDir: 'desc',
     },
+    // v1.6.0：搜索模块是否同时检索已导入书源（关闭后只查本地书架）
+    onlineSearch: true,
     // 下载与缓存
     download: { dir: '', concurrency: 4, keepSource: true, autoCover: true },
     // WebDAV 备份

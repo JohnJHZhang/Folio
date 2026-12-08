@@ -601,6 +601,7 @@
     if (inp) inp.value = '';
     LIB.render();
     LIB.renderSearchMeta();
+    if (SRC.clearOnline) SRC.clearOnline();
     if (inp) inp.focus();
   };
 

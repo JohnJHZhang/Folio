@@ -330,6 +330,9 @@ async function run(win) {
   log('sources render', render.rows === 2, `${render.rows} rows, ${render.scope} scope options`);
 
   // 工具条按钮若被 flex 压扁，中文会被挤成单字（曾出现"全选"只剩"全"）
+  // v1.6.0：书源内容移入二级 pane，先切到 list 再量尺寸，否则 rect 全为 0
+  await js(`(() => { if (window.SRC.showPane) window.SRC.showPane('list'); })()`);
+  await sleep(260);
   const btnFit = await js(`(() => {
     const out = [];
     document.querySelectorAll('.src-toolbar .btn').forEach((b) => {
@@ -1588,6 +1591,100 @@ async function run(win) {
     dlgRaw.bad.length === 0 && dlgRaw.good === 3,
     dlgRaw.bad.length ? 'still wrapped: ' + dlgRaw.bad.join(',') : `${dlgRaw.good}/3 handleRaw`);
 
+  // ================= v1.6.0 =================
+
+  // 58. 左侧导航顺序必须是「搜索→最近阅读→书架→有声书→收藏→隐私空间→书源→设置」
+  const navOrder = await js(`Array.from(document.querySelectorAll('.nav-group > .nav-item'))
+    .map(n => n.dataset.view)`);
+  const wantOrder = ['search', 'recent', 'library', 'audiobooks', 'favorites', 'privacy', 'sources', 'settings'];
+  log('v1.6.0 nav order matches spec',
+    JSON.stringify(navOrder) === JSON.stringify(wantOrder),
+    navOrder.join(' > '));
+
+  // 59. 默认视图落在搜索模块（导航首项），且首项带 active
+  const defView = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('search'); await w(200);
+    const first = document.querySelector('.nav-group > .nav-item');
+    return {
+      firstView: first.dataset.view,
+      activeIsFirst: first.classList.contains('active'),
+      searchOn: document.getElementById('view-search').classList.contains('on'),
+      // 冷启动默认值：app.js 里 goto 的兜底必须是 'search'
+      defaultInSrc: null,
+    };
+  })()`);
+  const appSrc = fs.readFileSync(path.join(root, 'src/js/app.js'), 'utf8');
+  const defOk = /App\.goto\(q\.get\('view'\) \|\| 'search'\)/.test(appSrc);
+  log('v1.6.0 default view is search and first nav item is active',
+    defView.firstView === 'search' && defView.activeIsFirst === true
+    && defView.searchOn === true && defOk,
+    `first=${defView.firstView} active=${defView.activeIsFirst} `
+    + `searchVisible=${defView.searchOn} gotoDefault=search:${defOk}`);
+
+  // 60. 书源模块两级目录：一级 hub 可见、二级 pane 默认收起，点击卡片后互换
+  const paneFlow = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.SRC.showPane('hub');      // 归位：pane 状态跨会话保留，先复位
+    window.App.goto('sources'); await w(260);
+    const hub = document.getElementById('srcHub');
+    const pane = document.getElementById('srcPaneList');
+    const atHub = { hub: !hub.classList.contains('hide'), pane: pane.classList.contains('on') };
+    document.getElementById('hubImported').click(); await w(180);
+    const atList = { hub: !hub.classList.contains('hide'), pane: pane.classList.contains('on'),
+      title: document.getElementById('viewTitle').textContent };
+    document.getElementById('srcPaneBack').click(); await w(160);
+    const back = { hub: !hub.classList.contains('hide'), pane: pane.classList.contains('on') };
+    return { atHub, atList, back,
+      dupIds: ['srcCount'].filter(id => document.querySelectorAll('#' + id).length > 1) };
+  })()`);
+  log('v1.6.0 sources module has two-level navigation',
+    paneFlow.atHub.hub === true && paneFlow.atHub.pane === false
+    && paneFlow.atList.hub === false && paneFlow.atList.pane === true
+    && paneFlow.back.hub === true && paneFlow.back.pane === false
+    && paneFlow.dupIds.length === 0,
+    `hub→${paneFlow.atHub.hub}/${paneFlow.atHub.pane} list→${paneFlow.atList.hub}/${paneFlow.atList.pane}`
+    + ` back→${paneFlow.back.hub}/${paneFlow.back.pane} dupIds=${paneFlow.dupIds.join(',') || 'none'}`);
+
+  // 61. 搜索模块能通过已导入书源在线检索（回归「导入书源后搜索不到书」）
+  //     用本地 fixture 造的 source 替换 searchSource，验证链路而非网络
+  const onlineFlow = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const idx = window.S.state.index;
+    idx.sources = idx.sources || [];
+    const fake = { id: 'smoke-src-1', name: 'SmokeSource', url: 'https://example.com',
+      enabled: true, search: { url: 'https://example.com/s?q={kw}' } };
+    idx.sources.push(fake);
+    const orig = window.SRC._search;
+    window.SRC._search = async () => ({ ok: true, data: [{
+      name: '夜航西飞', author: '柏瑞尔·马卡姆', cover: '', intro: '',
+      status: '完本', link: 'https://example.com/book/1',
+      sourceName: 'SmokeSource', sourceUrl: 'https://example.com' }] });
+    window.S.state.settings.onlineSearch = true;
+    window.SRC.clearOnlineCache();   // 防止命中截图阶段留下的空结果
+    window.App.goto('search'); await w(220);
+    const inp = document.getElementById('searchInput');
+    inp.value = ''; inp.dispatchEvent(new Event('input')); await w(120);
+    inp.value = '夜航'; inp.dispatchEvent(new Event('input'));
+    await w(1200);
+    const box = document.getElementById('onlineSearch');
+    const cnt = document.getElementById('osCount').textContent;
+    const items = box.querySelectorAll('[data-os]').length;
+    const title = (box.querySelector('.ri-t') || {}).textContent || '';
+    // 关掉开关后应自动收起
+    document.getElementById('osEnabled').click(); await w(240);
+    const offHidden = box.classList.contains('hide');
+    document.getElementById('osEnabled').click(); await w(180);
+    window.SRC._search = orig;
+    idx.sources = idx.sources.filter(s => s.id !== 'smoke-src-1');
+    window.SRC.clearOnline();
+    return { items, cnt, title, offHidden, switchBack: window.S.state.settings.onlineSearch };
+  })()`);
+  log('v1.6.0 search module queries imported sources online',
+    onlineFlow.items >= 1 && /夜航/.test(onlineFlow.title) && onlineFlow.offHidden === true,
+    `items=${onlineFlow.items} count="${onlineFlow.cnt}" title="${onlineFlow.title}" `
+    + `switchedOffHides=${onlineFlow.offHidden} switchBack=${onlineFlow.switchBack}`);
+
   // 18. 错误检查
   const errs = await js(`window.__ERR__`);
   log('no renderer runtime errors', errs.length === 0, errs.slice(0, 3).join(' | '));
@@ -1728,6 +1825,40 @@ async function run(win) {
     }
     await w(260);
   })()`);
+
+  /* ---- v1.6.0 新增界面截图 ---- */
+  await shot('22-sources-list-pane', `(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.S.state.settings.theme = 'light'; window.SETTINGS.applyTheme();
+    window.App.goto('sources'); await w(260);
+    window.SRC.showPane('list');
+    window.SRC.render();
+    await w(260);
+  })()`);
+
+  await shot('23-search-online', `(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const idx = window.S.state.index;
+    idx.sources = idx.sources || [];
+    idx.sources.push({ id: 'shot-src', name: '示例书源', url: 'https://example.com',
+      enabled: true, search: { url: 'https://example.com/s?q={kw}' } });
+    window.SRC._search = async () => ({ ok: true, data: [
+      { name: '夜航西飞', author: '柏瑞尔·马卡姆', status: '完本',
+        lastChapter: '第 32 章', link: 'https://example.com/b/1', sourceName: '示例书源' },
+      { name: '夜的命名术', author: '会说话的肘子', status: '连载',
+        lastChapter: '第 1024 章', link: 'https://example.com/b/2', sourceName: '示例书源' },
+      { name: '夜行记', author: '王小波', status: '完本',
+        lastChapter: '第 12 章', link: 'https://example.com/b/3', sourceName: '示例书源' }] });
+    window.SRC.clearOnlineCache();
+    window.App.goto('search'); await w(220);
+    const inp = document.getElementById('searchInput');
+    inp.value = '夜'; inp.dispatchEvent(new Event('input'));
+    await w(1300);
+  })()`);
+  await js(`(() => { window.SRC._search = null;
+    window.S.state.index.sources = window.S.state.index.sources.filter(s => s.id !== 'shot-src');
+    window.SRC.clearOnlineCache(); window.SRC.clearOnline(); })()`);
+
   await js(`(() => { window.S.state.settings.theme='light'; window.SETTINGS.applyTheme(); })()`);
 
   console.log('\n================================');

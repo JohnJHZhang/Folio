@@ -171,12 +171,12 @@
     $('#btnDetail').classList.toggle('hide', noChrome);
 
     if (view === 'sources') {
-      $('#viewTitle').textContent = t('src.title');
-      $('#viewMeta').textContent = t('src.count', { n: SRC.sources().length });
+      // v1.6.0：书源改为一级目录（hub）+ 二级目录（已导入书源），标题与计数交给 showPane 维护
+      if (SRC.showPane) SRC.showPane(SRC.pane || 'hub');
       SRC.render();
     } else if (view === 'settings') {
       $('#viewTitle').textContent = t('set.title');
-      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.5.0');
+      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.6.0');
       SETTINGS.render();
     } else if (view === 'privacy') {
       // 未设密码时先引导设置，已设密码且锁定时要求解锁
@@ -192,6 +192,9 @@
         : t('search.hint');
       LIB.renderSearchFilters();
       LIB.render();
+      // v1.6.0：带着关键词进入搜索模块时，同步拉一次书源在线结果
+      if (S.state.query && SRC.onQueryChange) SRC.onQueryChange(S.state.query);
+      else if (SRC.clearOnline) SRC.clearOnline();
       // 进入搜索模块即聚焦输入框，符合「点了就能打字」的预期
       const si = $('#searchInput');
       if (si) setTimeout(() => si.focus(), 60);
@@ -384,15 +387,22 @@
         // 在书架上打字也自动进入搜索模块，否则结果无处可落
         if (S.state.view !== 'search' && S.state.query) App.goto('search');
         else sq();
+        // v1.6.0：同步触发已导入书源的在线检索（空词自动收起）
+        if (SRC.onQueryChange) SRC.onQueryChange(e.target.value);
       });
       $si.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') { e.target.value = ''; S.state.query = ''; LIB.render(); LIB.renderSearchMeta(); }
+        if (e.key === 'Escape') {
+          e.target.value = ''; S.state.query = '';
+          LIB.render(); LIB.renderSearchMeta();
+          if (SRC.clearOnline) SRC.clearOnline();
+        }
       });
     }
     const $sc = $('#searchClear');
     if ($sc) $sc.addEventListener('click', () => LIB.clearSearch());
 
     if (LIB.bindSearchFilters) LIB.bindSearchFilters();
+    if (SRC.bindOnlineSwitch) SRC.bindOnlineSwitch();
   }
 
   /* ================= 拖放导入 ================= */
@@ -535,7 +545,7 @@
 
     // 左下角作者信息
     const ver = $('#appVersion');
-    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.5.0');
+    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.6.0');
     const gh = $('#auGithub');
     if (gh) {
       gh.addEventListener('click', (e) => {
@@ -546,7 +556,8 @@
 
     // 初始视图
     const q = new URLSearchParams(location.search);
-    App.goto(q.get('view') || 'library');
+    // 初始视图：导航首项为「搜索」，故默认落在搜索模块
+    App.goto(q.get('view') || 'search');
     App.refreshCounts();
     LIB.render();
     LIB.renderSearchMeta();

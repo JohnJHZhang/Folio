@@ -1641,6 +1641,132 @@ input[type="range"]::-webkit-slider-thumb {
 .au-link:hover svg { opacity: 1; }
 
 /* ==========================================================================
+   v1.6.0 书源：一级入口目录（hub）与二级目录页（pane）
+   ========================================================================== */
+#srcHub { display: block; }
+#srcPaneList { display: none; }
+#srcHub.on { display: block; }
+#srcPaneList.on { display: block; }
+#srcHub.hide { display: none !important; }
+
+/* 一级目录的说明文字（顶栏已有 h2，这里不再重复标题） */
+.hub-lead {
+  margin: 0 0 14px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+  max-width: 62ch;
+}
+
+.hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(258px, 1fr));
+  gap: 12px;
+  margin-top: 2px;
+}
+.hub-card {
+  display: flex; align-items: center; gap: 13px;
+  padding: 16px 16px 16px 15px;
+  border-radius: 13px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color .16s, box-shadow .16s, transform .16s;
+}
+.hub-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+.hub-card:active { transform: translateY(0); }
+.hub-card .hc-ic {
+  flex: 0 0 auto;
+  width: 38px; height: 38px; border-radius: 11px;
+  display: grid; place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.hub-card .hc-ic svg { width: 19px; height: 19px; }
+.hub-card .hc-main { flex: 1 1 auto; min-width: 0; }
+.hub-card .hc-t {
+  font-size: 13.5px; font-weight: 640; color: var(--text);
+  line-height: 1.35;
+}
+.hub-card .hc-d {
+  font-size: 11.5px; color: var(--text-3);
+  margin-top: 3px; line-height: 1.45;
+}
+.hub-card .hc-side { flex: 0 0 auto; }
+.hub-card .hc-side .chip { font-variant-numeric: tabular-nums; }
+
+/* 二级目录页头部（返回 + 标题 + 计数） */
+.src-pane .pane-head {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 0 12px;
+}
+.src-pane .pane-head .icon-btn {
+  flex: 0 0 auto;
+  width: 28px; height: 28px;
+  border-radius: 8px;
+  display: grid; place-items: center;
+  color: var(--text-2);
+  background: none; border: 1px solid transparent; cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.src-pane .pane-head .icon-btn:hover {
+  background: var(--bg-sunken);
+  border-color: var(--line);
+  color: var(--text);
+}
+[data-theme="dark"] .src-pane .pane-head .icon-btn:hover { background: rgba(255,255,255,.07); }
+.src-pane .pane-head .icon-btn svg { width: 15px; height: 15px; }
+.src-pane .pane-head h2 {
+  font-size: 15px; font-weight: 650; color: var(--text);
+  margin: 0; line-height: 1.3;
+}
+.src-pane .pane-head p {
+  font-size: 11.5px; color: var(--text-3);
+  margin: 2px 0 0;
+}
+
+/* ==========================================================================
+   v1.6.0 搜索模块：书源在线检索结果区
+   ========================================================================== */
+.online-src {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.online-src .os-head {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 10px;
+}
+.online-src .os-t {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 660;
+  text-transform: uppercase; letter-spacing: .06em;
+  color: var(--text-3);
+}
+.online-src .os-t svg { width: 12.5px; height: 12.5px; }
+.online-src .os-list {
+  display: flex; flex-direction: column; gap: 8px;
+}
+/* 搜索框下方的在线检索开关条 */
+.online-switch {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 12px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+}
+[data-theme="dark"] .online-switch { background: rgba(255,255,255,.045); }
+.online-switch .ol-lbl {
+  font-size: 11.5px; font-weight: 560; color: var(--text-2);
+}
+.online-switch .chip { font-variant-numeric: tabular-nums; }
+
+/* ==========================================================================
    书源：筛选栏 / 登录面板
    ========================================================================== */
 .src-filter {

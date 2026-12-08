@@ -5,9 +5,40 @@
   const SRC = {
     pending: [], picked: new Set(), results: [], scope: 'all', detail: null,
     filterText: '', filterState: 'all', loginId: null,
+    /* v1.6.0：书源模块改为两级目录，pane 取值 hub（一级） / list（二级） */
+    pane: 'hub',
   };
 
+  /** 一级 / 二级目录切换；书源模块重进时保持用户上次所在层级 */
+  function showPane(which) {
+    SRC.pane = which === 'list' ? 'list' : 'hub';
+    const hub = $('#srcHub');
+    const pane = $('#srcPaneList');
+    if (hub) hub.classList.toggle('hide', SRC.pane !== 'hub');
+    if (pane) pane.classList.toggle('on', SRC.pane === 'list');
+    const title = $('#viewTitle');
+    if (title) title.textContent = t(SRC.pane === 'hub' ? 'src.title' : 'src.list');
+    const meta = $('#viewMeta');
+    if (meta) {
+      const arr = sources();
+      meta.textContent = SRC.pane === 'hub'
+        ? t('src.count', { n: arr.length })
+        : t('src.count', { n: arr.length }) + ' · ' +
+          t('src.enabledCount', { n: arr.filter((s) => s.enabled !== false).length });
+    }
+    // 进入二级目录时滚动回顶部，避免带着一级的滚动位置
+    const host = $('#view-sources');
+    if (host && SRC.pane === 'list') host.scrollTop = 0;
+  }
+  SRC.showPane = showPane;
+
   function sources() { return S.state.index.sources || []; }
+
+  /** 在线检索的统一出口：默认直连主进程，冒烟测试可替换 SRC._search */
+  function runSearch(source, keyword) {
+    const fn = SRC._search || ((src, kw) => window.folio.searchSource(src, kw, 1));
+    return fn(source, keyword);
+  }
   SRC.sources = sources;
 
   /** 按当前筛选条件过滤书源（名称 / 地址 / 启用状态 / 登录状态） */
@@ -30,11 +61,13 @@
     const list = $('#srcList');
     const arr = sources();
     const shown = visibleSources();
-    const cnt = $('#srcCount');
-    if (cnt) {
-      cnt.textContent = t('src.count', { n: arr.length }) +
-        (arr.length ? ' · ' + t('src.enabledCount', { n: arr.filter((s) => s.enabled !== false).length }) : '');
-    }
+    const cntText = t('src.count', { n: arr.length }) +
+      (arr.length ? ' · ' + t('src.enabledCount', { n: arr.filter((s) => s.enabled !== false).length }) : '');
+    const cnt = $('#srcPaneCount');
+    if (cnt) cnt.textContent = cntText;
+    // 一级目录卡片上的启用数量
+    const hubCnt = $('#hubSrcCount');
+    if (hubCnt) hubCnt.textContent = arr.filter((s) => s.enabled !== false).length;
     const cntSrc = $('#cntSrc');
     if (cntSrc) cntSrc.textContent = arr.length;
 
@@ -85,6 +118,8 @@
 
   SRC.focusImport = function () {
     App.goto('sources');
+    showPane('list');
+    $('#srcPanelPaste').classList.remove('on');
     $('#srcPanelUrl').classList.add('on');
     setTimeout(() => $('#srcUrlInput').focus(), 60);
   };
@@ -131,6 +166,8 @@
       added++;
     }
     S.saveNow();
+    // 新增书源后旧缓存一律作废，否则同一关键词仍返回导入前的结果
+    if (added) clearOnlineCache();
     SRC.render();
     App.refreshCounts();
     $('#srcPanelPreview').classList.remove('on');
@@ -141,6 +178,26 @@
   }
 
   SRC.init = function () {
+    /* v1.6.0：一级入口 → 二级「已导入书源」 */
+    const hubImported = $('#hubImported');
+    if (hubImported) {
+      hubImported.addEventListener('click', () => {
+        showPane('list');
+        SRC.render();
+      });
+    }
+    /* 一级入口 → 二级并直接展开「从文件导入」，省掉一次多余点击 */
+    const hubNew = $('#hubNew');
+    if (hubNew) {
+      hubNew.addEventListener('click', () => {
+        showPane('list');
+        SRC.render();
+        setTimeout(() => $('#impFile').click(), 80);
+      });
+    }
+    const paneBack = $('#srcPaneBack');
+    if (paneBack) paneBack.addEventListener('click', () => showPane('hub'));
+
     $('#impUrl').addEventListener('click', () => {
       $('#srcPanelPaste').classList.remove('on');
       $('#srcPanelUrl').classList.toggle('on');
@@ -289,7 +346,7 @@
         <span class="spinner"></span>${esc(t('src.searching'))}</div>`;
       const settled = await Promise.all(pool.slice(0, 6).map(async (s) => {
         try {
-          const r = await window.folio.searchSource(s, kw, 1);
+          const r = await runSearch(s, kw);
           return r.ok ? r.data : [];
         } catch (_) { return []; }
       }));
@@ -308,6 +365,28 @@
       const card = e.target.closest('.result-item');
       if (card && card.dataset.i) showDetail(SRC.results[Number(card.dataset.i)]);
     });
+
+    /* v1.6.0：搜索模块里的在线书源结果 —— 点击进详情，下载按钮直接入架 */
+    const onlineBody = $('#onlineBody');
+    if (onlineBody) {
+      onlineBody.addEventListener('click', (e) => {
+        const dl = e.target.closest('[data-osdl]');
+        if (dl) {
+          const i = Number(dl.dataset.osdl);
+          download(ONLINE.items[i], dl);
+          return;
+        }
+        const card = e.target.closest('[data-os]');
+        if (card) showDetail(ONLINE.items[Number(card.dataset.os)], { host: onlineBody, from: 'online' });
+      });
+    }
+    const osMore = $('#osMore');
+    if (osMore) {
+      osMore.addEventListener('click', () => {
+        ONLINE.shown += 40;
+        renderOnline();
+      });
+    }
 
     /* ---- 筛选 ---- */
     const fin = $('#srcFilterInput');
@@ -452,6 +531,192 @@
     if (panel) panel.classList.remove('on');
   }
 
+  /* ==========================================================================
+     v1.6.0：搜索模块里的书源在线检索
+     —— 修复「导入书源后在搜索模块搜不到在线书籍」
+     本地书架结果走 LIB.render() 落到 #searchBody；
+     这里把启用书源的在线结果落到 #onlineSearch，两块并存互不干扰。
+     ========================================================================== */
+  const ONLINE = {
+    kw: '', items: [], busy: false, shown: 40,
+    /** 已成功返回过结果的关键词，避免筛选变化时重复打网络 */
+    cache: new Map(),
+  };
+  const ONLINE_MAX_SRC = 6;
+
+  /** 在线检索开关（默认开启），关闭后搜索模块只查本地书架 */
+  function onlineOn() {
+    const st = S.state.settings;
+    if (typeof st.onlineSearch !== 'boolean') st.onlineSearch = true;
+    return st.onlineSearch;
+  }
+  SRC.onlineOn = onlineOn;
+
+  /** 清空在线检索缓存（书源增删后必须丢弃旧结果，否则会命中过期数据） */
+  function clearOnlineCache() { ONLINE.cache.clear(); }
+  SRC.clearOnlineCache = clearOnlineCache;
+
+  /** 取当前启用的书源池 */
+  function onlinePool() {
+    return sources().filter((s) => s.enabled !== false);
+  }
+
+  function onlineBox() { return $('#onlineSearch'); }
+
+  /** 清空并隐藏在线结果区（关键词为空 / 离开搜索模块时调用） */
+  SRC.clearOnline = function () {
+    ONLINE.kw = '';
+    ONLINE.items = [];
+    ONLINE.busy = false;
+    ONLINE.shown = 40;
+    const box = onlineBox();
+    if (box) {
+      box.classList.add('hide');
+      const body = $('#onlineBody');
+      if (body) body.innerHTML = '';
+      const cnt = $('#osCount');
+      if (cnt) cnt.textContent = '';
+      const more = $('#osMore');
+      if (more) more.classList.add('hide');
+    }
+  };
+
+  /** 渲染在线结果列表 */
+  function renderOnline() {
+    const box = onlineBox();
+    const body = $('#onlineBody');
+    if (!box || !body) return;
+    const kw = ONLINE.kw;
+    const cnt = $('#osCount');
+    const more = $('#osMore');
+
+    if (ONLINE.busy) {
+      box.classList.remove('hide');
+      if (cnt) cnt.textContent = '';
+      if (more) more.classList.add('hide');
+      body.innerHTML = `<div style="display:flex;align-items:center;gap:9px;padding:14px 2px;color:var(--text-3);font-size:12px">
+        <span class="spinner"></span>${esc(t('search.onlineSearching', { n: Math.min(onlinePool().length, ONLINE_MAX_SRC) }))}</div>`;
+      return;
+    }
+    if (!ONLINE.items.length) {
+      box.classList.remove('hide');
+      if (cnt) cnt.textContent = '0';
+      if (more) more.classList.add('hide');
+      body.innerHTML = `<div style="padding:14px 2px;color:var(--text-3);font-size:12px">${esc(t('search.onlineEmpty'))}</div>`;
+      return;
+    }
+
+    box.classList.remove('hide');
+    if (cnt) cnt.textContent = t('search.onlineCount', { n: ONLINE.items.length });
+    const slice = ONLINE.items.slice(0, ONLINE.shown);
+    body.innerHTML = `<div class="os-list">${slice.map((r, i) => `
+      <div class="result-item" data-os="${i}">
+        <div class="ri-cover">${r.cover ? `<img src="${esc(r.cover)}" loading="lazy" onerror="this.remove()">` : U.genCoverHTML(r)}</div>
+        <div class="ri-main">
+          <div class="ri-t">${U.highlight(r.name, kw)}</div>
+          <div class="ri-m">${r.author ? `<span>${esc(r.author)}</span>` : ''}
+            ${r.status ? `<span>${esc(r.status)}</span>` : ''}
+            ${r.lastChapter ? `<span>${esc(r.lastChapter.slice(0, 22))}</span>` : ''}</div>
+          <div class="ri-n">${esc(r.sourceName)}</div>
+        </div>
+        <button class="btn sm" data-osdl="${i}">${esc(t('src.download'))}</button>
+      </div>`).join('')}</div>`;
+    if (more) more.classList.toggle('hide', ONLINE.items.length <= ONLINE.shown);
+  }
+
+  /** 对全部启用书源发起并发检索；scope 为书源 id 时只查那一个 */
+  async function searchOnline(kw, opts) {
+    opts = opts || {};
+    const key = kw + '|' + (opts.srcId || 'all');
+    if (!opts.force && ONLINE.cache.has(key)) {
+      ONLINE.kw = kw;
+      ONLINE.items = ONLINE.cache.get(key);
+      ONLINE.shown = 40;
+      renderOnline();
+      return ONLINE.items;
+    }
+    const pool = onlinePool().filter((s) => !opts.srcId || s.id === opts.srcId);
+    if (!pool.length) {
+      ONLINE.kw = kw;
+      ONLINE.items = [];
+      ONLINE.busy = false;
+      renderOnline();
+      return [];
+    }
+    ONLINE.kw = kw;
+    ONLINE.busy = true;
+    ONLINE.shown = 40;
+    renderOnline();
+
+    const settled = await Promise.all(pool.slice(0, ONLINE_MAX_SRC).map(async (s) => {
+      try {
+        const r = await runSearch(s, kw);
+        return r && r.ok && Array.isArray(r.data) ? r.data : [];
+      } catch (_) { return []; }
+    }));
+    ONLINE.busy = false;
+    ONLINE.items = settled.flat();
+    ONLINE.cache.set(key, ONLINE.items);
+    renderOnline();
+    return ONLINE.items;
+  }
+  SRC.searchOnline = searchOnline;
+
+  /** 关键词变化时由搜索模块调用：空词清空，非空则防抖发起在线检索 */
+  const onlineKick = U.debounce((kw) => {
+    if (!kw) { SRC.clearOnline(); return; }
+    searchOnline(kw);
+  }, 420);
+
+  SRC.onQueryChange = function (kw) {
+    const q = String(kw || '').trim();
+    if (S.state.view !== 'search') return;
+    syncOnlineSwitch();
+    if (!onlineOn() || !q) { SRC.clearOnline(); return; }
+    // 关键词没变就不重复请求
+    if (q === ONLINE.kw && (ONLINE.items.length || ONLINE.busy)) return;
+    onlineKick(q);
+  };
+
+  /** 同步搜索模块顶部的开关与书源计数 */
+  function syncOnlineSwitch() {
+    const sw = $('#osEnabled');
+    if (sw) sw.classList.toggle('on', onlineOn());
+    const n = onlinePool().length;
+    const cnt = $('#osSrcCount');
+    if (cnt) cnt.textContent = t('search.onlineSrcCount', { n });
+    const retry = $('#osRetry');
+    if (retry) retry.classList.toggle('hide', !onlineOn() || n === 0);
+  }
+
+  /** 绑定开关与「重新检索」：开关状态写入 settings，跨会话保留 */
+  SRC.bindOnlineSwitch = function () {
+    const sw = $('#osEnabled');
+    if (sw && !sw.__bound) {
+      sw.__bound = true;
+      sw.addEventListener('click', () => {
+        S.state.settings.onlineSearch = !onlineOn();
+        S.saveSettings();
+        syncOnlineSwitch();
+        const q = ($('#searchInput') || {}).value || '';
+        if (onlineOn() && q.trim()) searchOnline(q.trim(), { force: true });
+        else SRC.clearOnline();
+        UI.toast(t(onlineOn() ? 'search.onlineOnTip' : 'search.onlineOffTip'));
+      });
+    }
+    const retry = $('#osRetry');
+    if (retry && !retry.__bound) {
+      retry.__bound = true;
+      retry.addEventListener('click', () => {
+        const q = (($('#searchInput') || {}).value || '').trim();
+        if (!q || !onlineOn()) return;
+        clearOnlineCache();
+        searchOnline(q, { force: true });
+      });
+    }
+    syncOnlineSwitch();
+  };
+
   function renderResults(kw) {
     const box = $('#srcResults');
     if (!SRC.results.length) {
@@ -499,7 +764,8 @@
     S.saveSettings();
     return true;
   }
-  async function showDetail(book) {
+  async function showDetail(book, opts) {
+    opts = opts || {};
     const src = sources().find((s) => s.name === book.sourceName) || {};
     UI.toast(t('src.searching'));
     const [d, toc] = await Promise.all([
@@ -510,7 +776,8 @@
     const chapters = toc.ok ? toc.data : [];
     SRC.detail = { book, src, info, chapters };
 
-    const box = $('#srcResults');
+    /* 详情渲染到来源容器：书源视图落 #srcResults，搜索模块落 #onlineBody */
+    const box = opts.host || $('#srcResults');
     const info2 = Object.assign({}, book, info);
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:9px;margin-bottom:12px">
@@ -556,7 +823,11 @@
         <button class="btn ghost sm" id="dExport">${esc(t('dl.exportTxt'))}</button>
       </div>`;
 
-    $('#dBack', box).addEventListener('click', () => renderResults($('#srcSearchInput').value.trim()));
+    /* 返回：按来源回到对应的结果列表，避免两处详情互相串台 */
+    $('#dBack', box).addEventListener('click', () => {
+      if (opts.from === 'online') renderOnline();
+      else renderResults($('#srcSearchInput').value.trim());
+    });
 
     $('#dDirPick', box).addEventListener('click', async () => {
       if (await pickDir()) {
