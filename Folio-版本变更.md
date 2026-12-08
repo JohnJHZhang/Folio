@@ -2,6 +2,186 @@
 
 ---
 
+## v1.7.1 — 2026-12-08
+
+第九个公开版本。修一处 bug：**用书源搜书时提示「缺少搜索规则」，一本都搜不到**。
+
+上一版把四引擎抽取、并发请求、聚合换源都做了，测试也全绿——但那是用自己造的书源测的。真实书源几乎全是 **Legado 格式**，而 Legado 把**搜索地址放在书源对象顶层的 `searchUrl` 里**，`ruleSearch` 只放「怎么从结果页取字段」。1.7.0 的解析器只认 `search.url` 与 `ruleSearch.searchUrl`，于是顶层的 `searchUrl` 被整段丢弃，`search.url` 恒为 `undefined`，每个源都走到 `throw new Error('该书源未配置搜索规则')`。
+
+一句话：**规则写对了，但读规则的地方没读对。**
+
+### 根因
+
+```json
+{
+  "bookSourceName": "某站",
+  "bookSourceUrl": "https://example.com",
+  "searchUrl": "/search.php?keyword={{key}}&page={{page}}",   ← 搜索地址在这里
+  "ruleSearch": {
+    "bookList": "class.result@tag.li",                         ← 这里只有字段规则
+    "name": "h3@text",
+    "bookUrl": "a@href"
+  }
+}
+```
+
+1.7.0 的 `normalizeSource()`：
+
+```js
+const search = aliases(pickRule(s, 'search', 'ruleSearch'), { ... });
+// → 只从 search / ruleSearch 对象里取，顶层 searchUrl 根本不在取值范围内
+```
+
+于是 `search.url` 为 `undefined`，`searchSource()` 直接抛错。
+`probeSource()` 里还有一处独立的 `if (!source.search.url)` 早退，报同一句话——
+所以连「检测」按钮也全红，用户看到的现象就是「书源全都验证不了」。
+
+### 修复
+
+#### 1. 顶层字段合进规则段
+
+`normalizeSource()` 现在按优先级合并，顶层 `searchUrl` 作为标准位置被正确读取：
+
+| 字段 | 取值顺序 |
+| --- | --- |
+| 搜索地址 | `search.url` / `ruleSearch.searchUrl` / **书源顶层 `searchUrl`** |
+| 请求头 | 规则段 `headers`，缺失时用书源顶层 `header` 兜底 |
+| 登录 | `login` 段，缺失时用顶层 `loginUrl` / `loginUi` 兜底 |
+
+顶层 `header` 支持两种写法，都会被解析成请求头对象：
+
+```
+{"User-Agent":"Mozilla/5.0","Referer":"https://example.com"}     ← JSON 对象字符串
+Referer: https://example.com                                      ← Key: Value 逐行
+```
+
+它还会补到**搜索、详情、目录、正文四段**——需要登录态的站点，否则整条链都拿不到内容。
+
+#### 2. `searchUrl` 里的 `,{options}` 请求选项
+
+Legado 允许把请求方式直接写在地址后面：
+
+```
+/s.php?kw={{key}},{"method":"POST","body":"kw={{key}}","charset":"gbk"}
+```
+
+新增 `splitUrlOptions()` 与 `parseLooseJson()`，把 `method` / `body` / `charset` / `headers` / `retry`
+解析出来落到规则段。选项对象容忍单引号、尾逗号、注释、无引号键名这些宽松写法——
+真实书源里这些写法都出现过，严格 `JSON.parse` 会全军覆没。
+
+#### 3. 裸字符串规则段
+
+Legado 允许把整条规则写成字符串：
+
+```json
+{ "ruleSearch": ".list li", "ruleToc": "#toc a", "ruleContent": "#content@html" }
+```
+
+语义是 `ruleSearch` → `bookList`、`ruleToc` → `chapterList`、`ruleContent` → `content`、
+`ruleBookInfo` → `init`。新增 `coerceRule()` 处理，这类书源此前同样落进「缺少搜索规则」。
+
+#### 4. Legado 规则语法补全
+
+真实书源的写法比 1.7.0 支持的复杂得多，本轮把常用语法补齐：
+
+| 写法 | 含义 | 示例 |
+| --- | --- | --- |
+| `class.x` / `tag.x` / `id.x` | 选择器简写 | `class.result@tag.li` → `.result li` |
+| `A@B@C` | 链式子选择器 | `.box@ul@li` → `.box ul li` |
+| `.N` / `!N` | 索引 / 排除索引 | `li.1` 取第 2 个，`tr!0` 排除表头 |
+| `规则##正则##替换` | 取值后正则替换 | `.title@text##^【.*?】` 去前缀 |
+| `规则##正则##替换###` | 只替换第一个匹配 | `##aa##X###` |
+| `@css:` `@xpath:` `@json:` | 带 `@` 的引擎前缀 | `@json:$.data.list[*].name` |
+| `:正则` | AllInOne 正则 | `:id=(\d+)` |
+| `-规则` | 列表整体倒序 | `-id.list@tag.dd` |
+| `text` `html` `owntext` `textnodes` `all` | 终端取值 | `#content@html` |
+
+其中 `##` 的切分必须放在按 `|` 拆备用规则**之前**——替换用的正则里常含 `|` 分支，
+顺序反了会把一条规则拆成两条，症状是「偶尔能取到、偶尔取空」，很难查。
+
+#### 5. `lib/html.js` 的伪类从来没生效过
+
+排查 `.N` 索引时才翻出来的陈年 bug：
+
+```js
+const pseudoRe = /:(first-child|last-child|nth-child\((\d+)\)|eq\((-?\d+)\))/g;
+const kind = p[1];                    // p[1] 拿到 "nth-child(2)"，不是 "nth-child"
+if (kind === 'nth-child' && ...)      // 永远不相等 → 判断被静默跳过
+```
+
+结果 `:eq()` 与 `:nth-child()` 一直被当作**无条件匹配**，等于没写。
+它不影响 1.7.0 的功能（当时没人用这两个伪类），但 `.N` 索引要靠它落地，所以一并修：
+先 `p[1].replace(/\(.*$/, '')` 剥出伪类名再比较。
+
+顺手对齐了语义差异：`:nth-child(n)` 走 CSS 的 1-based，`:eq(n)` 走 jQuery 的 0-based，都支持负数从尾部数。
+
+#### 6. 导入时把字段弄丢
+
+`doImport()` 原来只存四个规则段，`charset` / `weight` / `login` 三个字段直接没写进库：
+
+- **GBK 站点**：编码声明丢了，搜索回来全是乱码（`main.js` 只能靠响应头猜，老站多半猜错）；
+- **需登录书源**：`login` 丢了，`verifyLogin()` 无从下手，直接失效。
+
+现在一并保存。
+
+#### 7. 已经导入的坏书源能自愈
+
+1.7.0 导入过的书源，库里 `search.url` 就是空的。重新导入会被 `name|url` 判重**直接跳过**——
+用户只能「先删光再重导」，几十个源一个个删。
+
+现在 `doImport()` 遇到「已存在、但旧记录规则不完整、而新数据规则完整」时**就地补规则**，
+并提示「已补齐 N 个书源的搜索规则」。
+
+#### 8. 缺规则的书源能被看见
+
+- **导入预览**：`searchState()` 区分三态——`缺搜索地址` / `缺列表规则` / `无搜索规则`，黄色标签 + tooltip 说明该补什么；
+- **书源列表**：同样打黄色标签，已导入的坏源不用等搜索失败才发现。
+
+判定标准也从 `Object.keys(search).length` 改成**必须同时有搜索地址与列表规则**。
+前者对「只写了 name/link 而漏了 searchUrl」的书源会误判成正常——
+这种源键数非零，但一搜就报错。
+
+#### 9. 报错文案指向具体字段
+
+```
+该书源未配置搜索规则
+→ 书源「某站」缺少搜索地址：需要 searchUrl 或 search.url
+```
+
+告诉用户缺哪个字段、该去补什么，而不是抛一句结论让人猜。
+
+### 回归
+
+三层测试全部重跑，断言数从 `52 / 59 / 136` 长到：
+
+| 脚本 | 断言数 | 本轮新增 |
+| --- | --- | --- |
+| `check-extract.js` | **73** | +21，Legado 语法全覆盖（简写/链式/索引/替换/前缀/倒序） |
+| `check-engine.js` | **84** | +25，标准 Legado 书源全链路回归 |
+| `smoke.js` | **141** | +5，真实导入 → 搜索出结果，端到端 |
+
+冒烟里最关键的一条是**端到端复现用户场景**：写一个标准 Legado 书源的 JSON 文件 →
+走真实 `parseSourceFile` → 真实导入 → 真实 `searchPool` → 断言 `items=1, failed=0`。
+这条断言在修复前是红的，现在是绿的——bug 从此有了护栏。
+
+五语言字典从 606 键扩到 **613 键**（`src.healed` + 三组缺规则文案），五语言无缺项。
+
+### 产物
+
+| 文件 | 大小 | 校验 |
+| --- | --- | --- |
+| `Folio-1.7.1-arm64.dmg` | 89M | `hdiutil verify` VALID |
+| `Folio-1.7.1.dmg` | 93M | `hdiutil verify` VALID |
+| `Folio-1.7.1-portable.exe` | 71M | x64 portable |
+
+### 已知限制（本版新增）
+
+- `@js:` / `<js>` 混排规则、`@put:` / `@get:` 变量、`&&` / `||` / `%%` 组合运算符暂不支持
+- `.N` 索引按「兄弟节点序号」解释，与 Legado 的集合写法 `[1,3:-1:2]` 不完全等价
+- 需要 JS 渲染（`webView`）、响应拦截（`loginCheckJs`）的书源仍需后续加内嵌浏览器
+
+---
+
 ## v1.7.0 — 2026-12-08
 
 第八个公开版本。这一版只做一件事：**把书源的搜索规则真正建起来**。

@@ -98,5 +98,53 @@ const agg = X.aggregate(X.rank(items.map((x) => Object.assign({}, x)), '夜航�
 eq('aggregate merged same book', agg.length, 2);
 eq('aggregate source list', agg[0].sourceCount >= 1, true);
 
+/* ================================================================
+ * v1.7.1：Legado 规则语法（真实书源大量使用，1.7.0 全都不认）
+ *   class.x@tag.li   选择器简写：class.x → .x，tag.li → li
+ *   A@B@C            链式子选择器，等价 "A B C"
+ *   .N / !N          索引 / 排除索引
+ *   ##正则##替换      取值后正则替换（含 ### 只替换第一个）
+ *   -规则            列表倒序
+ *   @css: @xpath: @json:   前缀带 @ 的写法
+ *   :正则            AllInOne 正则
+ * ================================================================ */
+const LH = `<div class="update_con"><ul>
+  <li><a href="/b/1"><h3>夜航西飞</h3></a><span class="auth">柏瑞尔</span></li>
+  <li><a href="/b/2"><h3>人类简史</h3></a><span class="auth">赫拉利</span></li>
+</ul></div>`;
+
+eq('legado class.x@tag.li nodes', X.pickAll(LH, 'class.update_con@tag.li', null).length, 2);
+eq('legado class.x@tag.li@tag.a@href',
+  X.pickAll(LH, 'class.update_con@tag.li@tag.a@href', 'https://a.test')[0], 'https://a.test/b/1');
+eq('legado chain .update_con@ul@li',
+  X.pickAll(LH, '.update_con@ul@li', null).length, 2);
+eq('legado chain h3 text', X.pick(LH, '.update_con@ul@li@h3@text'), '夜航西飞');
+eq('legado id. shorthand',
+  X.pick('<div id="cc"><a href="/x">t</a></div>', 'id.cc@a@href', 'https://a.test'), 'https://a.test/x');
+eq('legado .N index', X.pick(LH, '.update_con ul li.1 h3@text'), '人类简史');
+eq('legado !N excludes', X.pickAll(LH, 'li!0', null).length, 1);
+
+eq('legado ##replace prefix', X.pick('<b class="t">【完结】夜航西飞</b>', '.t@text##^【.*?】'), '夜航西飞');
+eq('legado ##replace group', X.pick('<b>作者：柏瑞尔</b>', 'b@text##作者[:：](.+)##$1'), '柏瑞尔');
+eq('legado ##replace once',
+  X.pick('<b>aa bb aa</b>', 'b@text##aa##X###'), 'X bb aa');
+eq('legado ##replace keeps pipe',
+  X.pickAll('<i>a</i><i>b</i>', 'i@text##x|y##Z', null).length, 2);
+eq('legado ##replace strips html', X.pick('<i id="c">a<b>B</b></i>', 'id.c@html##<[^>]+>'), 'aB');
+
+eq('legado @css: prefix', X.pick(LH, '@css:.auth@text'), '柏瑞尔');
+eq('legado @xpath: prefix', X.pick(LH, '@xpath://h3/text()'), '夜航西飞');
+eq('legado @json: prefix', X.pick('{"d":{"n":"夜"}}', '@json:$.d.n'), '夜');
+eq('legado AllInOne regex', X.pick('id=42', String.raw`:id=(\d+)`), '42');
+
+const lNodes = X.nodesOf(LH, '-class.update_con@tag.li');
+eq('legado reversed list length', lNodes.nodes.length, 2);
+eq('legado reversed list order',
+  X.pick(lNodes.nodes[0], 'h3@text', null), '人类简史');
+eq('legado nodesOf plain', X.nodesOf(LH, 'class.update_con@tag.li').nodes.length, 2);
+
+eq('legado bare field href', X.pick('<a href="/z">t</a>', 'a@href', 'https://a.test'), 'https://a.test/z');
+eq('legado owntext', X.pick('<p>own<b>child</b></p>', 'p@owntext'), 'own');
+
 console.log(`\nTOTAL ${pass + fail} · PASS ${pass} · FAIL ${fail}`);
 process.exit(fail ? 1 : 0);

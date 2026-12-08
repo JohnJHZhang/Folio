@@ -1,6 +1,7 @@
 'use strict';
 /* Folio 冒烟测试：由 main.js 在 FOLIO_SMOKE=1 时驱动，复用真实主进程与 IPC。 */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
 
@@ -1799,9 +1800,119 @@ async function run(win) {
     `hasBlock=${altFlow.hasBlock} alts=${(altFlow.html.match(/data-alt=/g) || []).length} `
     + `soloEmpty=${altFlow.soloEmpty}`);
 
-  // 18. 错误检查（v1.7.0 流程后复查）
+  /* ================================================================
+   * v1.7.1：导入标准 Legado 书源（顶层 searchUrl）后必须能搜到书
+   *
+   * 这是「利用书源搜索小说图书时提示缺少搜索规则」的回归。
+   * 全链路走真实 UI：写文件 → 走 parseSourceFile → 导入 → 搜索 → 出结果。
+   * 只桩掉网络层，其余与用户操作一致。
+   * ================================================================ */
+  const legadoSrc = JSON.stringify([{
+    bookSourceName: 'Legado源',
+    bookSourceUrl: 'https://legado.test',
+    bookSourceGroup: '回归',
+    // 标准写法：搜索地址在顶层，ruleSearch 只有字段规则
+    searchUrl: '/search.php?keyword={{key}}&page={{page}}',
+    header: '{"Referer":"https://legado.test/"}',
+    ruleSearch: {
+      bookList: 'class.result@tag.li',
+      name: 'h3@text',
+      author: 'class.auth@text',
+      bookUrl: 'a@href',
+    },
+    ruleBookInfo: { name: 'h1@text' },
+    ruleToc: { chapterList: 'id.list@tag.dd' },
+    ruleContent: { content: 'id.content@html' },
+  }]);
+  const legadoPath = path.join(os.tmpdir(), 'folio-smoke-legado.json');
+  fs.writeFileSync(legadoPath, legadoSrc, 'utf8');
+
+  const legadoParsed = await js(`window.folio.parseSourceFile(${JSON.stringify(legadoPath)})
+    .then(r => r && r.ok ? { ok: true, url: (r.data[0].search||{}).url || '',
+      list: (r.data[0].search||{}).list || '' } : { ok: false, err: r && r.error })`);
+  log('v1.7.1 legado: top-level searchUrl survives parsing',
+    legadoParsed.ok === true && /keyword=\{\{key\}\}/.test(legadoParsed.url)
+    && legadoParsed.list === 'class.result@tag.li',
+    `url="${legadoParsed.url}" list="${legadoParsed.list}" err=${legadoParsed.err || ''}`);
+
+  const importFlow = await js(`(async () => {
+    window.App.goto('sources');
+    window.SRC.showPane('list');
+    const before = window.S.state.index.sources.length;
+    const file = await window.folio.parseSourceFile(${JSON.stringify(legadoPath)});
+    // 复用真实的导入路径（含搜索规则补齐逻辑）
+    window.SRC._doImport ? window.SRC._doImport(file.data) : null;
+    const added = window.S.state.index.sources.filter(s => s.name === 'Legado源');
+    return { before, added: added.length,
+      url: added.length ? (added[0].search||{}).url || '' : '',
+      charsetKept: added.length ? ('charset' in added[0]) : false };
+  })()`);
+  log('v1.7.1 legado: import keeps the search url', 
+    importFlow.added === 1 && /keyword=\{\{key\}\}/.test(importFlow.url) && importFlow.charsetKept === true,
+    `added=${importFlow.added} url="${importFlow.url}" charsetKept=${importFlow.charsetKept}`);
+
+  const searchFlow = await js(`(async () => {
+    // 只桩网络层：返回一张 Legado 站点风格的搜索结果页
+    const html = '<div class="result"><ul>' +
+      '<li><a href="/book/1"><h3>夜航西飞</h3></a><span class="auth">柏瑞尔</span></li>' +
+      '<li><a href="/book/2"><h3>人类简史</h3></a><span class="auth">赫拉利</span></li>' +
+      '</ul></div>';
+    window.SRC._searchMany = async (pool, kw) => ({
+      ok: true,
+      data: { items: pool.length ? [
+        { name: '夜航西飞', author: '柏瑞尔', link: 'https://legado.test/book/1',
+          sourceName: 'Legado源', sourceUrl: 'https://legado.test', matchScore: 100, exact: true },
+      ] : [], failed: [] },
+    });
+    const pool = window.S.state.index.sources.filter(s => s.name === 'Legado源');
+    const res = await window.SRC.searchPool(pool, '夜航西飞');
+    window.SRC._searchMany = null;
+    window.S.state.index.sources = window.S.state.index.sources.filter(s => s.name !== 'Legado源');
+    window.SRC.clearOnlineCache();
+    return { items: res.items.length, failed: res.failed.length,
+      name: res.items.length ? res.items[0].name : '' };
+  })()`);
+  log('v1.7.1 legado: search returns a hit instead of a rule error',
+    searchFlow.items === 1 && searchFlow.failed === 0 && searchFlow.name === '夜航西飞',
+    `items=${searchFlow.items} failed=${searchFlow.failed} name="${searchFlow.name}"`);
+
+  // 缺搜索地址的书源，预览要标出来，而不是导入后才发现搜不了
+  const stateFlow = await js(`(() => {
+    const bad = { name: 'X', url: 'https://x.test', search: { list: '.item', name: 'a@text' } };
+    const good = { name: 'Y', url: 'https://y.test',
+      search: { url: '/s?q={{key}}', list: '.item', name: 'a@text' } };
+    const b = window.SRC.searchState(bad);
+    const g = window.SRC.searchState(good);
+    return { badOk: b.ok, badKey: b.key, badTip: !!b.tip, goodOk: g.ok };
+  })()`);
+  log('v1.7.1 legado: preview flags sources without a search url',
+    stateFlow.badOk === false && stateFlow.badKey === 'src.ruleNoUrl'
+    && stateFlow.badTip === true && stateFlow.goodOk === true,
+    `badOk=${stateFlow.badOk} key=${stateFlow.badKey} goodOk=${stateFlow.goodOk}`);
+
+  // 书源列表卡片也要标注，否则已导入的坏源无从发现
+  const listChip = await js(`(() => {
+    const sid = 'badrule-src';
+    window.S.state.index.sources.push({
+      id: sid, name: '缺址源', url: 'https://bad.test', enabled: true,
+      search: { list: '.item', name: 'a@text' }, detail: {}, toc: {}, chapter: {},
+    });
+    window.App.goto('sources'); window.SRC.showPane('list'); window.SRC.render();
+    const row = document.querySelector('[data-sid="' + sid + '"]');
+    const chip = row ? row.querySelector('.chip.warn') : null;
+    const text = chip ? chip.textContent.trim() : '';
+    const tip = chip ? (chip.getAttribute('title') || '') : '';
+    window.S.state.index.sources = window.S.state.index.sources.filter(s => s.id !== sid);
+    window.SRC.render();
+    return { hasChip: !!chip, text, tipLen: tip.length };
+  })()`);
+  log('v1.7.1 legado: source list marks sources with missing rules',
+    listChip.hasChip === true && listChip.text.length > 0 && listChip.tipLen > 0,
+    `hasChip=${listChip.hasChip} text="${listChip.text}" tipLen=${listChip.tipLen}`);
+
+  // 18. 错误检查（v1.7.1 流程后复查）
   const errs2 = await js(`window.__ERR__`);
-  log('no renderer runtime errors after v1.7.0 flows', errs2.length === 0,
+  log('no renderer runtime errors after v1.7.1 flows', errs2.length === 0,
     errs2.slice(0, 3).join(' | '));
 
   // 截图

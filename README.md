@@ -6,7 +6,7 @@ Folio 是一款面向 macOS 与 Windows 的本地阅读客户端，采用 Apple 
 
 整个应用**不依赖任何第三方运行时库**——EPUB 解析、ZIP 解包与打包、PDF 图像流提取、HTML 选择器引擎、编码嗅探、章节切分、SMTP 客户端、WebDAV 客户端全部自研，安装包即开即用。
 
-- **当前版本**：1.7.0
+- **当前版本**：1.7.1
 - **支持平台**：macOS 11.0+（Apple Silicon / Intel）、Windows 10+（64 位）
 - **界面语言**：简体中文 · 繁體中文 · English · 한국어 · 日本語
 
@@ -820,7 +820,154 @@ chapterList→ list         chapterName  → name
 
 `package.json` → `1.7.0`；`#appVersion`、`#aboutVer`、`app.js` 两处兜底字符串同步。
 
-## 八、技术实现
+## 八、1.7.1 变更说明
+
+> 一句话：修掉「用书源搜书时提示缺少搜索规则」，让**标准 Legado 书源**真正能搜。
+
+### 根因：搜索地址在书源顶层，不在 `ruleSearch` 里
+
+Legado 书源的标准结构是这样的：
+
+```json
+{
+  "bookSourceName": "某站",
+  "bookSourceUrl": "https://example.com",
+  "searchUrl": "/search.php?keyword={{key}}&page={{page}}",
+  "ruleSearch": {
+    "bookList": "class.result@tag.li",
+    "name": "h3@text",
+    "author": ".author@text",
+    "bookUrl": "a@href"
+  }
+}
+```
+
+**搜索地址是书源对象顶层的 `searchUrl`**，而 `ruleSearch` 只放「怎么从结果页里取字段」。
+1.7.0 的 `normalizeSource()` 只读 `search.*` 与 `ruleSearch.*`，于是：
+
+1. 顶层 `searchUrl` 被直接丢弃；
+2. `search.url` 恒为 `undefined`；
+3. `searchSource()` 第 191 行判定「未配置搜索规则」抛出；
+4. 每个书源都失败，用户看到的就是「缺少搜索规则」。
+
+`probeSource()` 里还有一处独立的 `if (!source.search.url)` 早退，同样报「缺少搜索规则」——
+所以连「检测」按钮也跟着全红。
+
+### 修复一：顶层字段合进规则段
+
+`normalizeSource()` 现在按优先级合并：
+
+| 字段 | 来源顺序 |
+|---|---|
+| 搜索地址 | `search.url` / `ruleSearch.searchUrl` / **书源顶层 `searchUrl`** |
+| 请求头 | 规则段 `headers` ← 书源顶层 `header` 兜底（JSON 对象 / `Key: Value` 逐行两种写法） |
+| 登录 | `login` 段 ← 顶层 `loginUrl` / `loginUi` 兜底 |
+
+顶层 `header` 会同时补到搜索、详情、目录、正文四段——需要登录态的站点否则整条链都拿不到内容。
+
+### 修复二：`searchUrl` 里的 `,{options}` 请求选项
+
+Legado 允许把请求方式写在地址后面：
+
+```
+/s.php?kw={{key}},{"method":"POST","body":"kw={{key}}","charset":"gbk"}
+```
+
+新增 `splitUrlOptions()` + `parseLooseJson()`，把 `method` / `body` / `charset` / `headers` / `retry`
+解析出来落到规则段上。选项对象容忍单引号、尾逗号、注释、无引号键名这些宽松写法。
+
+### 修复三：裸字符串规则段
+
+Legado 允许把整条规则直接写成字符串：
+
+```json
+{ "ruleSearch": ".list li", "ruleToc": "#toc a", "ruleContent": "#content@html" }
+```
+
+语义是 `ruleSearch` → `bookList`、`ruleToc` → `chapterList`、`ruleContent` → `content`。
+新增 `coerceRule()` 处理这种写法，否则这类书源同样落进「缺少搜索规则」。
+
+### 修复四：Legado 规则语法（四引擎补全）
+
+真实书源的规则写法远比 1.7.0 支持的复杂，本轮把常用语法补齐：
+
+| 写法 | 含义 | 示例 |
+|---|---|---|
+| `class.x` / `tag.x` / `id.x` | 选择器简写 | `class.result@tag.li` → `.result li` |
+| `A@B@C` | 链式子选择器 | `.box@ul@li` → `.box ul li` |
+| `.N` / `!N` | 索引 / 排除索引 | `li.1` 第 2 个、`tr!0` 排除表头 |
+| `规则##正则##替换` | 取值后替换 | `.title@text##^【.*?】` 去前缀 |
+| `规则##正则##替换###` | 只替换第一个 | `##aa##X###` |
+| `@css:` `@xpath:` `@json:` | 带 `@` 的前缀 | `@json:$.data.list[*].name` |
+| `:正则` | AllInOne 正则 | `:id=(\d+)` |
+| `-规则` | 列表倒序 | `-id.list@tag.dd` |
+| `text` `html` `owntext` `textnodes` `all` | 终端取值 | `#content@html` |
+
+`##` 切分必须在按 `|` 拆备用规则**之前**做——替换用的正则里常含 `|` 分支，顺序反了会把规则拆坏。
+
+### 修复五：`lib/html.js` 伪类从未生效
+
+排查 `.N` 索引时才发现的陈年 bug：
+
+```js
+const pseudoRe = /:(first-child|last-child|nth-child\((\d+)\)|eq\((-?\d+)\))/g;
+const kind = p[1];                       // p[1] 是「整段」，含括号里的数字
+if (kind === 'nth-child' && ...)         // 永远不相等 → 静默跳过
+```
+
+`p[1]` 拿到的是 `nth-child(2)` 而不是 `nth-child`，两个判断永远不成立，
+于是 **`:eq()` 与 `:nth-child()` 一直被当作无条件匹配**。
+修法：先 `p[1].replace(/\(.*$/, '')` 剥出名字再比。
+
+### 修复六：导入时丢字段
+
+`doImport()` 原来只存四个规则段，把 `charset` / `weight` / `login` 全丢了：
+
+- **GBK 站点**：编码声明没了，搜索回来全是乱码；
+- **需登录书源**：`login` 丢了，直接失效。
+
+现在一并保存。
+
+### 修复七：老用户的书源能自愈
+
+1.7.0 已经导入过的书源，库里 `search.url` 就是空的，重新导入还会被 `name|url` 判重直接跳过——
+用户只能先删再导。现在 `doImport()` 遇到「已存在但规则为空、而新数据规则完整」时**就地补规则**，
+并提示「已补齐 N 个书源的搜索规则」。
+
+### 修复八：缺规则的书源可见
+
+- 导入预览：`searchState()` 区分「缺搜索地址 / 缺列表规则 / 无搜索规则」三态，带 tooltip 说明；
+- 书源列表：同样打黄色 `chip.warn` 标签，已导入的坏源不用等搜索失败才发现。
+
+判定标准从 `Object.keys(search).length` 改为**必须同时有搜索地址与列表规则**——
+前者对「只写了 name/link 而没写 searchUrl」的书源会误判为正常。
+
+### 报错文案
+
+`该书源未配置搜索规则` → `书源「X」缺少搜索地址：需要 searchUrl 或 search.url`
+
+直接告诉用户缺哪个字段、该去补什么，而不是一句笼统的结论。
+
+### 验证
+
+三层测试全部重跑，数字从 `52 / 59 / 136` 长到：
+
+- `check-extract.js` — **73 项**（+21：Legado 语法全覆盖）
+- `check-engine.js` — **84 项**（+25：标准 Legado 书源全链路回归）
+- `smoke.js` — **141 项**（+5：真实导入 → 搜索出结果，端到端）
+
+其中冒烟的关键一条是端到端复现用户场景：写一个标准 Legado 书源的 JSON 文件 →
+走真实 `parseSourceFile` → 真实导入 → 真实 `searchPool` → 断言出结果且 `failed=0`。
+
+五语言字典 606 → **613 键**（+7：`src.healed` 与三组缺规则文案），五语言无缺项。
+
+### 已知限制（本版新增）
+
+- `@js:` / `<js>` 混排规则、`@put:` / `@get:` 变量、`&&` / `||` / `%%` 组合运算符暂不支持
+- `.N` 索引目前按「兄弟节点中的序号」解释，与 Legado 的集合写法 `[1,3:-1:2]` 不完全等价
+- 需要 JS 渲染（`webView`）、响应拦截（`loginCheckJs`）的书源仍需后续加内嵌浏览器
+
+## 九、技术实现
 
 ### 架构
 
@@ -835,7 +982,7 @@ chapterList→ list         chapterName  → name
 └── contextBridge 暴露 78 个受限方法，渲染层无 Node 权限
 
 渲染层 (src/)
-├── i18n.js        五语言字典（606 键 × 5）
+├── i18n.js        五语言字典（613 键 × 5）
 ├── state.js       设置与书库状态、书架筛选排序、搜索结果筛选
 ├── library.js     四视图渲染、多选、详情
 ├── reader.js      章节阅读、排版调节、进度持久化
@@ -879,17 +1026,17 @@ chapterList→ list         chapterName  → name
 
 | 项目 | 数值 |
 | --- | --- |
-| 代码规模 | 15,841 行（含界面与样式） |
+| 代码规模 | 16,100 行（含界面与样式） |
 | 运行时第三方依赖 | **0** |
 | 主进程 IPC 处理器 | 74 个，桥接层暴露 78 个方法 |
-| 多语言词条 | 588 × 5 语言，全量对齐 |
+| 多语言词条 | 613 × 5 语言，全量对齐 |
 | 图标集 | 52 个内联 SVG |
-| 自动化断言 | 130 项，全部通过 |
+| 自动化断言 | 298 项（73 + 84 + 141），全部通过 |
 | 界面截图 | 23 张 |
 
 ---
 
-## 九、运行与打包
+## 十、运行与打包
 
 ### 开发运行
 
@@ -945,7 +1092,7 @@ python3 .devtools/make-comic-fixture.py
 
 ---
 
-## 十、数据存储
+## 十一、数据存储
 
 所有数据保存在本机，不上传任何服务器：
 
@@ -975,7 +1122,7 @@ library/
 
 ---
 
-## 十一、隐私说明
+## 十二、隐私说明
 
 - 无账号体系，无遥测，无行为上报
 - 所有书籍、笔记、进度、壁纸、字体仅存于本机
@@ -987,7 +1134,7 @@ library/
 
 ---
 
-## 十二、已知限制
+## 十三、已知限制
 
 - 书源规则引擎覆盖 CSS 选择器常用子集，不含 XPath 与完整 JavaScript 规则
 - EPUB 仅解析文字与基础元信息，不渲染固定版式（EPUB3 Fixed Layout）与内嵌样式

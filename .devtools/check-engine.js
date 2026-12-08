@@ -31,6 +31,16 @@ const HTML_TOC = `<ul class="ch"><li><a href="/c/1">第 1 章</a></li><li><a hre
 const HTML_CH = `<h1 class="ct">第 1 章</h1><div id="content"><p>第一段的正文内容，这里需要足够长才能通过长度门槛判断。</p>
   <p>&nbsp;第二段，也写长一点，避免被当成导航行过滤掉。</p><script>bad()</script></div>`;
 
+/* v1.7.1：标准 Legado 书源用的夹具 —— 选择器是 Legado 简写（class.x@tag.li） */
+const HTML_LEGADO = `<div class="result"><ul>
+  <li><a href="/book/1"><h3>夜航西飞</h3></a><span class="auth">柏瑞尔</span>
+      <img src="/c/1.jpg"><span class="intro">飞行手记</span></li>
+  <li><a href="/book/2"><h3>人类简史</h3></a><span class="auth">赫拉利</span></li>
+</ul></div>`;
+
+const HTML_LEGADO_DETAIL = `<h1>夜航西飞</h1><span class="auth">柏瑞尔</span>
+  <div id="intro">一本关于飞行的回忆录。</div>`;
+
 const calls = [];
 E.setNetFetcher(async (url, opts) => {
   calls.push({ url, opts });
@@ -184,10 +194,15 @@ eq('normalize plain format', parsed[1].search.list, '.r');
   try { await E.fetchChapterByLink([parsed[0]], { sourceName: '不存在', link: 'x' }); } catch (e) { err = e.message; }
   eq('change-source missing throws', /未找到书源/.test(err), true);
 
-  /* ---- 缺规则报错 ---- */
+  /* ---- 缺规则报错：文案要指向具体缺哪个字段，而不是笼统的「缺少搜索规则」 ---- */
   let e1 = '';
   try { await E.searchSource({ name: 'x', url: 'https://x.test', search: {} }, 'k'); } catch (e) { e1 = e.message; }
-  eq('missing search url throws', /未配置搜索规则/.test(e1), true);
+  eq('missing search url throws', /缺少搜索地址/.test(e1) && /searchUrl/.test(e1), true);
+
+  let e1b = '';
+  try { await E.searchSource({ name: 'y', url: 'https://y.test', search: { url: '/s?q={{key}}' } }, 'k'); }
+  catch (e) { e1b = e.message; }
+  eq('missing list rule throws', /未配置列表规则/.test(e1b), true);
 
   let e2 = '';
   try { await E.fetchToc({ name: 'x', url: 'https://x.test', toc: {} }, 'https://x.test/b'); } catch (e) { e2 = e.message; }
@@ -199,6 +214,101 @@ eq('normalize plain format', parsed[1].search.list, '.r');
   eq('fillTpl missing', E.fillTpl('q={{nope}}', {}), 'q=');
   eq('joinUrl relative', E.joinUrl('https://a.test/x/', 'y'), 'https://a.test/x/y');
   eq('joinUrl absolute', E.joinUrl('https://a.test/', 'https://b.test/z'), 'https://b.test/z');
+
+  /* ================================================================
+   * v1.7.1 回归：标准 Legado 书源（顶层 searchUrl + ruleSearch 字段规则）
+   *
+   * 这一组是上一版漏掉的场景。1.7.0 只读 search.url / ruleSearch.searchUrl，
+   * 而真实书源把搜索地址放在书源对象顶层的 searchUrl 里，ruleSearch 只有
+   * bookList/name/bookUrl 这些字段规则 —— 结果 search.url 恒为 undefined，
+   * 每本书都报「该书源未配置搜索规则」。
+   * ================================================================ */
+  E.setNetFetcher(async (url, opts) => {
+    calls.push({ url, opts });
+    const u = String(url);
+    if (u.includes('/legado/search.php')) return { status: 200, body: HTML_LEGADO, headers: {} };
+    if (u.includes('/legado/book/1')) return { status: 200, body: HTML_LEGADO_DETAIL, headers: {} };
+    return { status: 404, body: '', headers: {} };
+  });
+
+  const legado = E.normalizeSource(JSON.stringify([{
+    bookSourceName: '标准书源',
+    bookSourceUrl: 'https://lg.test',
+    bookSourceGroup: '小说',
+    searchUrl: '/legado/search.php?keyword={{key}}&page={{page}}',
+    header: '{"Referer":"https://lg.test/","User-Agent":"Mozilla/5.0 (Legado)"}',
+    ruleSearch: {
+      bookList: 'class.result@tag.li',
+      name: 'h3@text',
+      author: 'class.auth@text',
+      coverUrl: 'img@src',
+      intro: 'class.intro@text',
+      bookUrl: 'a@href',
+    },
+    ruleBookInfo: { name: 'h1@text', author: 'class.auth@text', intro: 'id.intro@text' },
+    ruleToc: { chapterList: 'id.list@tag.dd', chapterName: 'a@text', chapterUrl: 'a@href' },
+    ruleContent: { content: 'id.content@html' },
+  }]))[0];
+
+  eq('legado top-level searchUrl picked up', legado.search.url,
+    '/legado/search.php?keyword={{key}}&page={{page}}');
+  eq('legado no leftover searchUrl key', Object.keys(legado.search).includes('searchUrl'), false);
+  eq('legado bookList->list', legado.search.list, 'class.result@tag.li');
+  eq('legado bookUrl->link', legado.search.link, 'a@href');
+  eq('legado search inherits header', legado.search.headers.Referer, 'https://lg.test/');
+  eq('legado detail inherits header', legado.detail.headers.Referer, 'https://lg.test/');
+  eq('legado toc chapterList->list', legado.toc.list, 'id.list@tag.dd');
+
+  const lgList = await E.searchSource(legado, '夜航西飞', 1, { mode: 'fuzzy' });
+  eq('legado search returns rows', lgList.length, 2);
+  eq('legado search name', lgList[0].name, '夜航西飞');
+  eq('legado search author', lgList[0].author, '柏瑞尔');
+  eq('legado search link absolute', lgList[0].link, 'https://lg.test/book/1');
+  eq('legado search cover absolute', lgList[0].cover, 'https://lg.test/c/1.jpg');
+  eq('legado search intro', lgList[0].intro, '飞行手记');
+
+  const lgCall = calls[calls.length - 1];
+  eq('legado req url built from top-level searchUrl',
+    lgCall.url, 'https://lg.test/legado/search.php?keyword=%E5%A4%9C%E8%88%AA%E8%A5%BF%E9%A3%9E&page=1');
+  eq('legado req carries source header', lgCall.opts.headers.Referer, 'https://lg.test/');
+
+  /* 批量校验：标准书源不能再说「缺少搜索规则」 */
+  const lgProbe = await E.probeSource(legado, { keyword: '夜航西飞' });
+  eq('legado probe ok', lgProbe.ok, true);
+  eq('legado probe has no rule-missing reason', /搜索规则|搜索地址/.test(lgProbe.reason || ''), false);
+
+  /* 裸字符串规则段（Legado 容错写法） */
+  const rawSeg = E.normalizeSource(JSON.stringify([{
+    bookSourceName: '裸串源', bookSourceUrl: 'https://raw.test',
+    searchUrl: '/s?q={{key}}', ruleSearch: '.list li', ruleToc: '#toc a',
+  }]))[0];
+  eq('legado bare-string ruleSearch->list', rawSeg.search.list, '.list li');
+  eq('legado bare-string ruleToc->list', rawSeg.toc.list, '#toc a');
+
+  /* 顶层 searchUrl 带 ,{options}：method/body/charset 要落到 search 段 */
+  const optSrc = E.normalizeSource(JSON.stringify([{
+    bookSourceName: '选项源', bookSourceUrl: 'https://opt.test',
+    searchUrl: '/s.php?kw={{key}},{"method":"POST","body":"kw={{key}}&p=1","charset":"gbk"}',
+    ruleSearch: { bookList: '.r', name: 'a@text' },
+  }]))[0];
+  eq('legado url options: url split out', optSrc.search.url, '/s.php?kw={{key}}');
+  eq('legado url options: method', optSrc.search.method, 'POST');
+  eq('legado url options: body', optSrc.search.body, 'kw={{key}}&p=1');
+  eq('legado url options: charset', optSrc.search.charset, 'gbk');
+
+  /* 顶层 header 的 Key: Value 逐行写法 */
+  const lineHdr = E.normalizeSource(JSON.stringify([{
+    bookSourceName: '逐行头', bookSourceUrl: 'https://line.test',
+    searchUrl: '/s?q={{key}}', header: 'Referer: https://line.test/\nX-Token: abc',
+    ruleSearch: { bookList: '.r', name: 'a@text' },
+  }]))[0];
+  eq('legado header line format', lineHdr.search.headers['X-Token'], 'abc');
+
+  /* 只缺 searchUrl 的书源，报错要指名 searchUrl，别再说「缺少搜索规则」 */
+  let e3 = '';
+  try { await E.searchSource({ name: '空源', url: 'https://none.test', search: {} }, 'k'); }
+  catch (e) { e3 = e.message; }
+  eq('v1.7.1 empty source names searchUrl', /缺少搜索地址/.test(e3), true);
 
   console.log(`\nTOTAL ${pass + fail} · PASS ${pass} · FAIL ${fail}`);
   process.exit(fail ? 1 : 0);

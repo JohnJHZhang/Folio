@@ -107,6 +107,23 @@
     });
   }
 
+  /**
+   * 书源可搜索性判定：必须同时有**搜索地址**和**列表规则**，缺一不可。
+   * 只看 `Object.keys(search).length` 是不够的 —— 只写了字段规则（name/link）
+   * 而没写 searchUrl 的书源，键数照样非零，导入后一搜索就报「缺少搜索地址」。
+   * 预览与列表都靠它把搜不了的书源显式标出来，避免用户导入完才发现。
+   */
+  function searchState(s) {
+    const r = (s && s.search) || {};
+    const hasUrl = !!(r.url || r.searchUrl);
+    const hasList = !!(r.list || r.bookList);
+    if (hasUrl && hasList) return { ok: true, key: 'src.rule', tip: '' };
+    if (hasUrl && !hasList) return { ok: false, key: 'src.ruleNoList', tip: t('src.ruleNoListTip') };
+    if (!hasUrl && hasList) return { ok: false, key: 'src.ruleNoUrl', tip: t('src.ruleNoUrlTip') };
+    return { ok: false, key: 'src.ruleNone', tip: t('src.ruleNoneTip') };
+  }
+  SRC.searchState = searchState;
+
   SRC.render = function () {
     const list = $('#srcList');
     const arr = sources();
@@ -131,11 +148,17 @@
     } else {
       list.innerHTML = shown.map((s) => {
         const authed = s.auth && s.auth.loggedIn;
+        // v1.7.1：缺搜索规则的书源在列表里直接标出来，
+        // 不用等搜索失败才发现。以前这种源看起来和正常源没区别。
+        const st = searchState(s);
+        const ruleChip = st.ok ? '' :
+          `<span class="chip warn" style="margin-left:6px;font-size:9.5px"
+             title="${esc(st.tip)}">${esc(t(st.key))}</span>`;
         return `
         <div class="src-row ${s.enabled === false ? 'off' : ''}" data-sid="${esc(s.id)}">
           <div class="checkbox ${s.checked ? 'on' : ''}" data-ck="1">${ICON.check}</div>
           <div class="s-mid">
-            <div class="s-name">${esc(s.name)}
+            <div class="s-name">${esc(s.name)}${ruleChip}
               ${authed ? `<span class="chip accent" style="margin-left:6px;font-size:9.5px">${esc(t('src.loggedIn'))}</span>` : ''}
             </div>
             <div class="s-url">${esc(s.url)}</div>
@@ -179,15 +202,18 @@
     SRC.pending = list;
     SRC.picked = new Set(list.map((_, i) => i));
     const box = $('#srcPreviewList');
-    box.innerHTML = list.map((s, i) => `
+    box.innerHTML = list.map((s, i) => {
+      const st = searchState(s);
+      return `
       <div class="src-pick" data-i="${i}">
         <div class="checkbox on" data-ck="1">${ICON.check}</div>
         <div style="flex:1 1 auto;min-width:0">
           <div class="p-name">${esc(s.name)}</div>
           <div class="p-url">${esc(s.url)}</div>
         </div>
-        <span class="chip">${esc(Object.keys(s.search || {}).length ? t('src.rule') : '—')}</span>
-      </div>`).join('');
+        <span class="chip${st.ok ? '' : ' warn'}"${st.tip ? ` title="${esc(st.tip)}"` : ''}>${esc(t(st.key))}</span>
+      </div>`;
+    }).join('');
     $('#srcPanelPreview').classList.add('on');
     box.querySelectorAll('.src-pick').forEach((n) => {
       n.addEventListener('click', (e) => {
@@ -200,30 +226,61 @@
   }
 
   function doImport(list) {
-    const exist = new Set(sources().map((s) => s.name + '|' + s.url));
-    let added = 0, dup = 0;
+    const byKey = new Map(sources().map((s) => [s.name + '|' + s.url, s]));
+    let added = 0, dup = 0, healed = 0;
     for (const s of list) {
-      if (exist.has(s.name + '|' + s.url)) { dup++; continue; }
-      S.state.index.sources.push({
+      const key = s.name + '|' + s.url;
+      const old = byKey.get(key);
+      if (old) {
+        /* v1.7.1：已存在但规则是空的书源要「补规则」，而不是简单跳过。
+           1.7.0 导入时把顶层 searchUrl 丢了，这些书源在库里就是 search.url 为空，
+           直接判重会让用户永远修不好——只能先删再导。 */
+        const before = searchState(old);
+        const after = searchState(s);
+        if (!before.ok && after.ok) {
+          old.search = s.search || {};
+          old.detail = s.detail || old.detail || {};
+          old.toc = s.toc || old.toc || {};
+          old.chapter = s.chapter || old.chapter || {};
+          old.charset = s.charset || old.charset || '';
+          old.weight = Number(s.weight) || old.weight || 0;
+          old.login = (s.login && Object.keys(s.login).length) ? s.login : (old.login || {});
+          old.healedAt = Date.now();
+          healed++;
+          continue;
+        }
+        dup++;
+        continue;
+      }
+      // v1.7.1：charset / weight / login 必须一起存下来。
+      // 早先只存四个规则段，GBK 站点导入后编码声明丢失 → 搜索回来全是乱码，
+      // 依赖登录态的书源也会因为 login 被丢掉而直接失效。
+      const row = {
         id: 'src-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         name: s.name, url: s.url, group: s.group || '',
         comment: s.comment || '',
         enabled: s.enabled !== false,
+        charset: s.charset || '',
+        weight: Number(s.weight) || 0,
         search: s.search || {}, detail: s.detail || {},
         toc: s.toc || {}, chapter: s.chapter || {},
+        login: s.login || {},
         addedAt: Date.now(),
-      });
+      };
+      S.state.index.sources.push(row);
+      byKey.set(key, row);
       added++;
     }
     S.saveNow();
     // 新增书源后旧缓存一律作废，否则同一关键词仍返回导入前的结果
-    if (added) clearOnlineCache();
+    if (added || healed) clearOnlineCache();
     SRC.render();
     App.refreshCounts();
     $('#srcPanelPreview').classList.remove('on');
     $('#srcPanelUrl').classList.remove('on');
     $('#srcPanelPaste').classList.remove('on');
     if (added) UI.toast(t('src.imported', { n: added }));
+    if (healed) UI.toast(t('src.healed', { n: healed }));
     if (dup) UI.toast(t('src.dup'));
   }
 
@@ -1122,6 +1179,9 @@
   }
   /** 供冒烟测试直接验证候选源块的产物 */
   SRC._altBlock = altSourceBlock;
+
+  /** 供冒烟测试走真实的导入路径（含空规则补齐逻辑） */
+  SRC._doImport = doImport;
 
   /** 绑换源点击：切源后重新拉详情与目录，并更新来源标签 */
   function bindAltSources(box, book, opts) {

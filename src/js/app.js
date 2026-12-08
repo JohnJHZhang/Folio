@@ -176,7 +176,7 @@
       SRC.render();
     } else if (view === 'settings') {
       $('#viewTitle').textContent = t('set.title');
-      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.7.0');
+      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.7.1');
       SETTINGS.render();
     } else if (view === 'privacy') {
       // 未设密码时先引导设置，已设密码且锁定时要求解锁
@@ -545,7 +545,7 @@
 
     // 左下角作者信息
     const ver = $('#appVersion');
-    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.7.0');
+    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.7.1');
     const gh = $('#auGithub');
     if (gh) {
       gh.addEventListener('click', (e) => {

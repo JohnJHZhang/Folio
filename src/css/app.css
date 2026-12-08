@@ -839,6 +839,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 }
 .chip.accent { background: var(--accent-soft); color: var(--accent); }
 .chip svg { width: 10px; height: 10px; }
+/* v1.7.1：书源预览里「规则不完整」的提示标签（缺搜索地址 / 缺列表规则） */
+.chip.warn { background: rgba(214,158,46,.16); color: #b07d16; }
+html[data-theme="dark"] .chip.warn { color: #e0b354; }
 
 .d-actions { display: flex; gap: 7px; margin: 16px 0 4px; }
 .d-actions .btn { flex: 1 1 auto; }
