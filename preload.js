@@ -66,6 +66,13 @@ contextBridge.exposeInMainWorld('folio', {
   loginSource: (s, cred) => invoke('source:login', s, cred),
   downloadBook: (payload) => invoke('net:downloadBook', payload),
 
+  // v1.7.0：多源并发搜索 / 批量校验 / 换源取正文
+  searchMany: (sources, kw, opts) => invoke('source:searchMany', sources, kw, opts),
+  probeMany: (sources, opts) => invoke('source:probeMany', sources, opts),
+  chapterByLink: (sources, target, opts) => invoke('source:chapterByLink', sources, target, opts),
+  onSearchProgress: (cb) => on('source:searchProgress', cb),
+  onProbeProgress: (cb) => on('source:probeProgress', cb),
+
   // 壁纸
   importWallpaper: (p) => invoke('wallpaper:import', p),
   readWallpaper: (p) => invoke('wallpaper:read', p),

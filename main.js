@@ -182,9 +182,10 @@ async function fetchText(url, opts = {}) {
     });
     const buf = Buffer.from(await res.arrayBuffer());
     const ct = (res.headers.get('content-type') || '').toLowerCase();
-    const charset = (ct.match(/charset=([\w-]+)/) || [])[1];
+    // 编码优先级：调用方显式指定 > content-type 里的 charset > 嗅探
+    const charset = String(opts.charset || (ct.match(/charset=([\w-]+)/) || [])[1] || '').toLowerCase();
     let body;
-    if (charset && !/^utf-?8$/i.test(charset)) {
+    if (charset && !/^utf-?8$/.test(charset)) {
       try { body = new TextDecoder(charset).decode(buf); } catch (_) { body = textlib.sniffDecode(buf).text; }
     } else {
       body = textlib.sniffDecode(buf).text;
@@ -653,12 +654,35 @@ function registerIpc() {
     return engine.normalizeSource(res.body);
   });
   handle('source:parseText', (txt) => engine.normalizeSource(txt));
-  handle('source:search', async (source, keyword, page) => engine.searchSource(source, keyword, page || 1));
+  handle('source:search', async (source, keyword, page, opts) => engine.searchSource(source, keyword, page || 1, opts || {}));
   handle('source:detail', async (source, bookUrl) => engine.fetchDetail(source, bookUrl));
   handle('source:toc', async (source, bookUrl) => engine.fetchToc(source, bookUrl));
   handle('source:chapter', async (source, chapterUrl) => engine.fetchChapter(source, chapterUrl));
   handle('source:probe', async (source) => engine.probeSource(source));
   handle('source:login', async (source, cred) => engine.verifyLogin(source, cred || {}));
+
+  /* v1.7.0：多源并发搜索 —— 进度通过 source:searchProgress 推给渲染层 */
+  handle('source:searchMany', async (sources, keyword, opts) => {
+    const o = opts || {};
+    return engine.searchMany(sources, keyword, {
+      mode: o.mode,
+      concurrency: o.concurrency,
+      page: o.page,
+      onProgress: (p) => sendToRenderer('source:searchProgress', p),
+    });
+  });
+  /* v1.7.0：批量校验书源（书源管理里清理失效条目用） */
+  handle('source:probeMany', async (sources, opts) => {
+    const o = opts || {};
+    return engine.probeMany(sources, {
+      concurrency: o.concurrency,
+      keyword: o.keyword,
+      onProgress: (p) => sendToRenderer('source:probeProgress', p),
+    });
+  });
+  /* v1.7.0：换源取正文 —— 按 sourceName 找回书源，复用它的正文规则 */
+  handle('source:chapterByLink', async (sources, target, opts) =>
+    engine.fetchChapterByLink(sources, target, opts || {}));
 
   /* --- 网络书入库 --- */
   handle('net:downloadBook', async (payload) => {

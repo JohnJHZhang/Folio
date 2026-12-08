@@ -1,0 +1,205 @@
+'use strict';
+/* 临时验证脚本（不入包）：source-engine 的请求/抽取/并发/聚合全链路 ── 用假 net 层，不联网 */
+const E = require('../lib/source-engine');
+
+let pass = 0, fail = 0;
+function eq(label, got, want) {
+  const g = JSON.stringify(got), w = JSON.stringify(want);
+  const ok = g === w;
+  if (ok) pass += 1; else fail += 1;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${label}  got=${g}${ok ? '' : ' want=' + w}`);
+}
+
+/* ---- 假站点数据 ---- */
+const HTML_A = `<html><body>
+  <div class="result">
+    <div class="item"><a href="/b/1"><h3>夜航西飞</h3></a><span class="au">柏瑞尔</span><img src="/c1.jpg"><p class="in">飞行手记</p></div>
+    <div class="item"><a href="/b/2"><h3>夜航西飞 全文</h3></a><span class="au">柏瑞尔</span></div>
+    <div class="item"><a href="/b/3"><h3>人类简史</h3></a><span class="au">赫拉利</span></div>
+  </div></body></html>`;
+
+const HTML_B = `<div class="res">
+  <div class="r"><a href="https://b.test/book/9">夜航西飞</a><i>柏瑞尔·马卡姆</i></div>
+</div>`;
+
+const HTML_DETAIL = `<div class="top"><h1>夜航西飞</h1><span class="a">柏瑞尔</span>
+  <img id="cov" src="/img/x.jpg"><em class="st">完结</em><b class="wc">12万字</b></div>
+  <div id="intro">一本关于飞行的回忆录。</div>`;
+
+const HTML_TOC = `<ul class="ch"><li><a href="/c/1">第 1 章</a></li><li><a href="/c/2">第 2 章</a></li></ul>`;
+
+const HTML_CH = `<h1 class="ct">第 1 章</h1><div id="content"><p>第一段的正文内容，这里需要足够长才能通过长度门槛判断。</p>
+  <p>&nbsp;第二段，也写长一点，避免被当成导航行过滤掉。</p><script>bad()</script></div>`;
+
+const calls = [];
+E.setNetFetcher(async (url, opts) => {
+  calls.push({ url, opts });
+  const u = String(url);
+  if (u.includes('/search')) return { status: 200, body: HTML_A, headers: {} };
+  if (u.includes('b.test/search')) return { status: 200, body: HTML_B, headers: {} };
+  if (u.endsWith('/b/1')) return { status: 200, body: HTML_DETAIL, headers: {} };
+  if (u.endsWith('/b/1/toc')) return { status: 200, body: HTML_TOC, headers: {} };
+  if (u.endsWith('/c/1')) return { status: 200, body: HTML_CH, headers: {} };
+  if (u.includes('/down.search')) return { status: 500, body: '', headers: {} };
+  return { status: 404, body: '', headers: {} };
+});
+
+/* ---- 规范化 ---- */
+const parsed = E.normalizeSource(JSON.stringify([
+  {
+    bookSourceName: '甲源', bookSourceUrl: 'https://a.test', charset: 'gbk',
+    ruleSearch: {
+      searchUrl: '/search?q={{key}}&p={{page}}', bookList: '.item',
+      name: 'h3@text', author: '.au@text', cover: 'img@src', intro: '.in@text', bookUrl: 'a@href',
+    },
+    ruleBookInfo: {
+      name: 'h1@text', author: '.a@text', cover: '#cov@src',
+      intro: '#intro@text', status: '.st@text', wordCount: '.wc@text',
+    },
+    ruleToc: { chapterList: '.ch li', chapterName: 'a@text', chapterUrl: 'a@href' },
+    ruleContent: { content: '#content@html' },
+  },
+  { name: '乙源', url: 'https://b.test', search: { url: '/search?k={{keyword}}', list: '.r', name: 'a@text', author: 'i@text', link: 'a@href' } },
+  { name: '坏源', url: 'https://down.test', search: { url: '/down.search?q={{key}}', list: '.x', name: 'a@text' } },
+]));
+eq('normalize count', parsed.length, 3);
+eq('normalize name alias', parsed[0].name, '甲源');
+eq('normalize searchUrl->url', parsed[0].search.url, '/search?q={{key}}&p={{page}}');
+eq('normalize bookList->list', parsed[0].search.list, '.item');
+eq('normalize bookUrl->link', parsed[0].search.link, 'a@href');
+eq('normalize chapterList->list', parsed[0].toc.list, '.ch li');
+eq('normalize charset', parsed[0].charset, 'gbk');
+eq('normalize plain format', parsed[1].search.list, '.r');
+
+/* ---- 单源搜索 ---- */
+(async () => {
+  const a = parsed[0];
+  const list = await E.searchSource(a, '夜航西飞', 1);
+  eq('search count', list.length, 3);
+  eq('search name', list[0].name, '夜航西飞');
+  eq('search author', list[0].author, '柏瑞尔');
+  eq('search cover absolute', list[0].cover, 'https://a.test/c1.jpg');
+  eq('search link absolute', list[0].link, 'https://a.test/b/1');
+  eq('search intro', list[0].intro, '飞行手记');
+  eq('search matchScore set', typeof list[0].matchScore, 'number');
+  eq('search exact flag', list[0].exact, true);
+
+  // 请求细节：GET + 模板占位 + charset 透传
+  const c0 = calls[0];
+  eq('req url filled', c0.url, 'https://a.test/search?q=%E5%A4%9C%E8%88%AA%E8%A5%BF%E9%A3%9E&p=1');
+  eq('req method GET', c0.opts.method, 'GET');
+  eq('req charset passed', c0.opts.charset, 'gbk');
+  eq('req UA present', /Chrome/.test(c0.opts.headers['User-Agent']), true);
+
+  /* ---- POST 源 ---- */
+  const postSrc = {
+    name: '丙源', url: 'https://c.test', search: {
+      url: '/api/search', method: 'POST', contentType: 'application/x-www-form-urlencoded',
+      body: 'kw={{key}}&page={{page}}', list: '$.data.list[*]',
+      name: '$.title', author: '$.author', link: '$.url',
+    },
+  };
+  const before = calls.length;
+  E.setNetFetcher(async (url, opts) => {
+    calls.push({ url, opts });
+    return {
+      status: 200,
+      body: JSON.stringify({ data: { list: [
+        { title: '夜航西飞', author: '柏瑞尔', url: '/b/1' },
+        { title: '无关书', author: '某人', url: '/b/9' },
+      ] } }),
+      headers: {},
+    };
+  });
+  const postList = await E.searchSource(postSrc, '夜航西飞', 2);
+  const pc = calls[before];
+  eq('post method', pc.opts.method, 'POST');
+  eq('post body filled', pc.opts.body, 'kw=%E5%A4%9C%E8%88%AA%E8%A5%BF%E9%A3%9E&page=2');
+  eq('post contentType', pc.opts.headers['Content-Type'], 'application/x-www-form-urlencoded');
+  eq('post json list count', postList.length, 2);
+  eq('post json field name', postList[0].name, '夜航西飞');
+  eq('post json link rel', postList[0].link, 'https://c.test/b/1');
+
+  /* ---- 详情 / 目录 / 正文 ---- */
+  E.setNetFetcher(async (url, opts) => {
+    calls.push({ url, opts });
+    const u = String(url);
+    if (u.endsWith('/b/1/toc')) return { status: 200, body: HTML_TOC, headers: {} };
+    if (u.endsWith('/c/1')) return { status: 200, body: HTML_CH, headers: {} };
+    return { status: 200, body: HTML_DETAIL, headers: {} };
+  });
+  const d = await E.fetchDetail(a, 'https://a.test/b/1');
+  eq('detail name', d.name, '夜航西飞');
+  eq('detail cover absolute', d.cover, 'https://a.test/img/x.jpg');
+  eq('detail intro', d.intro, '一本关于飞行的回忆录。');
+
+  const toc = await E.fetchToc(a, 'https://a.test/b/1/toc');
+  eq('toc count', toc.length, 2);
+  eq('toc title', toc[0].title, '第 1 章');
+  eq('toc url absolute', toc[0].url, 'https://a.test/c/1');
+
+  const ch = await E.fetchChapter(a, 'https://a.test/c/1');
+  eq('chapter title', ch.title, '第 1 章');
+  eq('chapter strips script', /bad\(\)/.test(ch.content), false);
+  eq('chapter keeps para break', ch.content.split('\n').filter(Boolean).length >= 2, true);
+  eq('chapter no tags left', /<[a-z/]/i.test(ch.content), false);
+
+  /* ---- 多源并发 + 聚合 + 排序 ---- */
+  E.setNetFetcher(async () => ({ status: 200, body: HTML_A, headers: {} }));
+  const many = await E.searchMany([parsed[0], parsed[1]], '夜航西飞', { concurrency: 2, mode: 'fuzzy' });
+  eq('searchMany has items', many.items.length > 0, true);
+  eq('searchMany thread echo', many.thread, 2);
+  eq('searchMany merged same book', many.items[0].sourceCount >= 1, true);
+  eq('searchMany top is exact', many.items[0].name, '夜航西飞');
+  eq('searchMany failed empty', many.failed.length, 0);
+
+  /* ---- 失败源进 failed 而不抛 ---- */
+  E.setNetFetcher(async () => ({ status: 500, body: '', headers: {} }));
+  const bad = await E.searchMany([parsed[2]], '夜航西飞', { concurrency: 1 });
+  eq('failed source recorded', bad.failed.length, 1);
+  eq('failed reason has HTTP', /HTTP 500/.test(bad.failed[0].reason), true);
+  eq('failed source name', bad.failed[0].sourceName, '坏源');
+
+  /* ---- 精准模式过滤 ---- */
+  E.setNetFetcher(async () => ({ status: 200, body: HTML_A, headers: {} }));
+  const exact = await E.searchMany([parsed[0]], '夜航西飞', { mode: 'exact' });
+  eq('exact filters unrelated', exact.items.every((x) => x.name.includes('夜航西飞')), true);
+
+  /* ---- 批量校验 ---- */
+  E.setNetFetcher(async () => ({ status: 200, body: HTML_A, headers: {} }));
+  const probes = await E.probeMany([parsed[0]], { concurrency: 2 });
+  eq('probe ok', probes[0].ok, true);
+  eq('probe count', probes[0].count, 3);
+
+  E.setNetFetcher(async () => ({ status: 500, body: '', headers: {} }));
+  const probes2 = await E.probeMany([parsed[2]], { concurrency: 1 });
+  eq('probe fail flagged', probes2[0].ok, false);
+  eq('probe fail reason', /HTTP 500/.test(probes2[0].reason), true);
+
+  /* ---- 换源取正文 ---- */
+  E.setNetFetcher(async () => ({ status: 200, body: HTML_CH, headers: {} }));
+  const byLink = await E.fetchChapterByLink([parsed[0]], { sourceName: '甲源', link: 'https://a.test/c/1' });
+  eq('change-source content', byLink.content.length > 20, true);
+  let err = '';
+  try { await E.fetchChapterByLink([parsed[0]], { sourceName: '不存在', link: 'x' }); } catch (e) { err = e.message; }
+  eq('change-source missing throws', /未找到书源/.test(err), true);
+
+  /* ---- 缺规则报错 ---- */
+  let e1 = '';
+  try { await E.searchSource({ name: 'x', url: 'https://x.test', search: {} }, 'k'); } catch (e) { e1 = e.message; }
+  eq('missing search url throws', /未配置搜索规则/.test(e1), true);
+
+  let e2 = '';
+  try { await E.fetchToc({ name: 'x', url: 'https://x.test', toc: {} }, 'https://x.test/b'); } catch (e) { e2 = e.message; }
+  eq('missing toc list throws', /未配置目录规则/.test(e2), true);
+
+  /* ---- fillTpl / joinUrl ---- */
+  eq('fillTpl encodes', E.fillTpl('q={{key}}', { key: '中文' }), 'q=%E4%B8%AD%E6%96%87');
+  eq('fillTpl raw', E.fillTpl('q={{raw:key}}', { key: 'a b' }), 'q=a b');
+  eq('fillTpl missing', E.fillTpl('q={{nope}}', {}), 'q=');
+  eq('joinUrl relative', E.joinUrl('https://a.test/x/', 'y'), 'https://a.test/x/y');
+  eq('joinUrl absolute', E.joinUrl('https://a.test/', 'https://b.test/z'), 'https://b.test/z');
+
+  console.log(`\nTOTAL ${pass + fail} · PASS ${pass} · FAIL ${fail}`);
+  process.exit(fail ? 1 : 0);
+})();

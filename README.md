@@ -6,7 +6,7 @@ Folio 是一款面向 macOS 与 Windows 的本地阅读客户端，采用 Apple 
 
 整个应用**不依赖任何第三方运行时库**——EPUB 解析、ZIP 解包与打包、PDF 图像流提取、HTML 选择器引擎、编码嗅探、章节切分、SMTP 客户端、WebDAV 客户端全部自研，安装包即开即用。
 
-- **当前版本**：1.5.0
+- **当前版本**：1.7.0
 - **支持平台**：macOS 11.0+（Apple Silicon / Intel）、Windows 10+（64 位）
 - **界面语言**：简体中文 · 繁體中文 · English · 한국어 · 日本語
 
@@ -153,6 +153,11 @@ Folio 是一款面向 macOS 与 Windows 的本地阅读客户端，采用 Apple 
 | 交互 | 每条可点进详情（封面、简介、目录、保存目录），也可直接「加入书架」 |
 | 开关 | 搜索框下方「书源在线搜索」，默认开启；关闭后只查本地，状态写进 `settings.onlineSearch` |
 | 空态 | 无结果时明确提示「已启用的书源没有返回结果」，而不是留一片空白 |
+| 匹配模式（v1.7.0） | 「模糊」按匹配度排序；「精准」只保留标题命中的结果。写进 `settings.sourceSearch.mode` |
+| 并发线程（v1.7.0） | 2/4/6/8/12 可选，默认 6，上限 12；书源多或站点限流时调低可减少被拦 |
+| 结果聚合（v1.7.0） | 同一本书跨源归并成一条，标出可换源数量与匹配度；未返回的书源在结果末尾点名 |
+| 请求能力（v1.7.0） | 书源规则支持 GET/POST、body 模板、自定义请求头、指定编码（`gbk` 等老站必需） |
+| 字段抽取（v1.7.0） | CSS / XPath / JSONPath / 正则四种引擎可在同一份规则里混用 |
 
 ### 8. 书源管理两级目录（v1.6.0）
 
@@ -164,6 +169,8 @@ Folio 是一款面向 macOS 与 Windows 的本地阅读客户端，采用 Apple 
 | 二级 | 导入区、预览勾选、工具栏、筛选栏、书源列表、登录面板、在线搜索、Z-Library、平台导入 |
 | 返回 | 二级页头左侧返回箭头，层级状态记在 `SRC.pane`，离开再回来仍在原层级 |
 | 直达 | 点「导入新书源」进二级并直接唤起文件选择，省去一次多余点击 |
+| 书源体检（v1.7.0） | 「校验全部」并发探测每个启用源，逐条列命中数或失败原因；「清理失效」一键删除校验失败的源 |
+| 体检留痕（v1.7.0） | 结论写入 `source.health = { ok, checkedAt, count, reason }`，列表中可见 |
 
 ### 9. 隐私收藏空间
 
@@ -653,22 +660,182 @@ renderOnline();                                 // 写 #onlineSearch
 
 `package.json` → `1.6.0`；`#appVersion`、`#aboutVer`、`app.js` 两处兜底字符串同步。
 
-## 七、技术实现
+## 七、1.7.0 变更说明
+
+这一版只做一件事：**把书源的搜索规则真正建起来**。
+
+v1.6.0 把搜索框和书源之间的路铺通了，但那条路的下游非常窄——只认 CSS 选择器、只发 GET、返回什么就原样堆什么。真实的书源站不是这样：接口站返 JSON、老站结构只能用 XPath 表达、会员站要 POST、有些站点是 GBK 编码、同一个关键词在五个源里搜到同一本书时用户还得挨个点开比。这一版把这些补齐。
+
+需求四项：**解析规则** → **并发请求** → **提取字段** → **聚合与换源**。配套三项：**精准/模糊匹配**、**失效书源清理**、**并发线程数控制**。
+
+### 1. 统一字段抽取器（新模块 `lib/extract.js`）
+
+「从响应体里取一个字段」被抽象成两个函数：
+
+```js
+pick(body, rule, baseUrl)      // 单值：书名 / 作者 / 封面 / 详情链接
+pickAll(body, rule, baseUrl)   // 多值：列表字段
+```
+
+规则写法由前缀或特征自动判定引擎：
+
+| 引擎 | 写法示例 | 典型场景 |
+| --- | --- | --- |
+| CSS | `.item h3@text` · `.item a@href` · `img@src` | 大多数网页书源 |
+| XPath | `//div[@class="item"]//h3/text()` · `//a/@href` | 嵌套深的站 |
+| JSONPath | `$.data.list[*].title` · `$..author` | 接口型书源 |
+| 正则 | `re:/书名：(.*?)</` · `re:/<h1>(.+?)<\/h1>/is` | 返回体不规整的站 |
+
+`|` 仍是「取第一个非空」的备用分隔符。难点在于 `re:` 规则内部的 `|` 属于正则分支，不能当备用符切开——`splitAlternatives()` 按「配对分隔符 + 跳过转义 + 吃掉 flags」来切段：
+
+```
+re:/id=(\d+)|name=(\w+)/        → 一条规则（内部 | 是正则）
+re:/<h1>(.+?)<\/h1>/i|.title    → 两条规则（配对分隔符之后才切）
+```
+
+各引擎实现的子集：
+
+- **XPath** — `//` `/` `.` `*` `@attr` `text()` `node()`；谓词 `[n]` `[last()]` `[@a]` `[@a="v"]` `[@a!="v"]` `[contains(@a,"v")]` `[startsWith(@a,"v")]` `[text()="v"]`
+- **JSONPath** — `.key` `['key']` `[n]` 负索引 `[*]` `.*` `..key` 递归下降 `[a:b]` 切片
+- **CSS** — 沿用 v1.0 起在用的 `lib/html.js`（tag / `.class` / `#id` / 属性各种比较 / 后代 / 子代 / `:first-child` / `:nth-child(n)` / `:eq(n)`）
+
+**一处刻意的分叉**：`html.js` 的 `extract()` 在多节点命中时用 `\n` 拼值（列表语义），对书名作者这类标量是错的。`extract.js` 的 CSS 单值路径因此不复用它，而是自己 `select` 后取首条非空值。**列表用 `pickAll`，标量用 `pick`**，语义不混。
+
+### 2. 请求层：GET / POST + 自定义头 + 指定编码
+
+`lib/source-engine.js` 重写（约 480 行）。搜索、详情、目录、正文四段规则共用一个请求器：
+
+```json
+{
+  "search": {
+    "url": "/search?q={{key}}&page={{page}}",
+    "method": "POST",
+    "body": "kw={{key}}&p={{page}}",
+    "contentType": "application/x-www-form-urlencoded",
+    "charset": "gbk",
+    "headers": { "Referer": "https://..." },
+    "list": ".result-item",
+    "name": ".title@text", "author": ".author@text",
+    "cover": "img@src", "intro": ".intro@text", "link": "a@href"
+  }
+}
+```
+
+占位符 `{{key}}` / `{{keyword}}` / `{{page}}` 默认 `encodeURIComponent`，要原值写 `{{raw:key}}`。
+
+**编码优先级：规则声明 > content-type 的 charset > 自动嗅探（UTF-8 → GB18030）**。改动落在 `main.js` 的 `fetchText()`——不少老站 content-type 写着 `utf-8`，页面实际是 GBK，只看响应头会得到一屏乱码。
+
+规则字段名兼容阅读类 App 的通用写法，`normalizeSource()` 负责归一：
+
+```
+ruleSearch → search       ruleBookInfo → detail
+ruleToc    → toc          ruleContent  → chapter
+bookList   → list         bookUrl      → link
+chapterList→ list         chapterName  → name
+```
+
+### 3. 并发搜索与聚合（`searchMany`）
+
+线程池并发 → 匹配度打分 → 归并 → 排序。
+
+匹配度算法：
+
+| 情况 | 分数 |
+| --- | --- |
+| 规范化后完全相等 | 100 |
+| 标题以关键词开头 | 88 |
+| 标题包含关键词 | 76 |
+| 相似度 × 70 | 0–70 |
+
+相似度是 **Dice(bigram) 与短串覆盖率的 7:3 加权**。纯 Dice 对「夜航」查「夜航西飞」只给 0.5，而书源搜索常有「打个前缀试试」的用法，所以混入覆盖率项。作者命中给 72 分保底——用户也可能直接搜作者名。
+
+归并判据是**相容**而非**相等**：「夜航西飞」/「夜航西飞全集精校版」、「柏瑞尔」/「柏瑞尔·马卡姆」都是同书不同写法，死等号会拆成多条，换源列表随之失效。
+
+失败源归到 `failed[]`（含 `sourceName` 与 `reason`），不抛异常也不静默丢弃，界面明确提示「N 个书源未返回：xxx」。
+
+### 4. 换源
+
+聚合结果里的每条带 `sources[]`，记录所有命中该书的源与详情页链接——这就是候选池。`fetchChapterByLink(sources, target)` 拿 `{sourceName, link}` 找回对应书源，用**它自己的**目录与正文规则抓取。
+
+详情页展示为一排药丸：
+
+```
+可用书源   [A源（当前）]   [B源 · 第 9 章]   [C源]
+```
+
+切换时 `sourceName` / `link` / `sourceUrl` 一起换，书名作者等元数据保留——换源不该改变「这本书是什么」。
+
+### 5. 精准 / 模糊
+
+搜索框下方的分段控件：
+
+- **模糊**（默认）：全部结果按匹配度排序，包含关系算命中
+- **精准**：只保留标题规范化后包含关键词的结果
+
+写进 `settings.sourceSearch.mode`，切换后缓存作废并立即重搜。
+
+### 6. 书源体检
+
+书源二级页新增区块：
+
+- **校验全部** — 对每个启用源并发探测（关键词取书名前 4 字），逐条列「✓ 命中 N 条」或「✕ 原因」
+- **清理失效** — 一键删除所有校验失败的源
+
+结论落到 `source.health = { ok, checkedAt, count, reason }`。
+
+失效源不只是慢——每个都等超时，还挤占并发位，让好源排不上队。
+
+### 7. 并发线程数
+
+2 / 4 / 6 / 8 / 12 可选，默认 6，上限 12。书源多或站点限流时调低能明显减少被拦。关闭「书源在线搜索」时置灰。
+
+### 验证
+
+冒烟断言 130 → **136 项**，全部通过。新增六项：
+
+| 断言 | 覆盖内容 |
+| --- | --- |
+| `v1.7.0 search: exact/fuzzy toggle persists` | 点精准后 `settings.sourceSearch.mode` 变更且分段态同步 |
+| `v1.7.0 search: concurrency thread control persists + disables when off` | 改线程数落库、取值收敛在 1–12、关开关后置灰 |
+| `v1.7.0 sources: batch probe lists dead sources with reasons` | 桩两个源一好一坏，行数/坏行数/清理按钮可见性/`health` 落库 |
+| `v1.7.0 sources: clean removes only the dead ones` | 清理后只剩正常源 |
+| `v1.7.0 change-source: candidate block exposes alternative sources` | 三候选出两块 `data-alt`，单源不出块 |
+| `no renderer runtime errors after v1.7.0 flows` | 走完全部新流程复查渲染错误 |
+
+另有两个**单元检查脚本**（在 `.devtools/`，不进安装包）：
+
+- `check-extract.js` — **52 项**，覆盖四引擎、备用规则切分、匹配度、聚合
+- `check-engine.js` — **58 项**，用桩网络层跑通 GET/POST/模板占位/charset/并发/聚合/换源/校验全链路，**全程不联网**
+
+五语言字典 588 → **606 键**，五种语言无缺项。
+
+### 已知限制
+
+- XPath 不支持命名空间、`count()` / `sum()` 这类函数、布尔组合条件（`[@a and @b]`）
+- JSONPath 不支持过滤器 `[?(@.x>1)]`
+- 需要 JS 渲染或签名参数的反爬站点目前无解——书源里表达不出来，得等后续加内嵌浏览器
+- 换源只在**同一次搜索的聚合结果内**生效；重新搜索时 `sources[]` 会重算
+
+### 版本号
+
+`package.json` → `1.7.0`；`#appVersion`、`#aboutVer`、`app.js` 两处兜底字符串同步。
+
+## 八、技术实现
 
 ### 架构
 
 ```
-主进程 (main.js) —— 70 个 IPC 处理器，统一返回 { ok, data|error }
+主进程 (main.js) —— 74 个 IPC 处理器，统一返回 { ok, data|error }
 ├── 窗口与原生菜单（随语言重建）
 ├── 自定义特权协议 folio-file://  →  资料库文件安全读取（含正确 MIME / Range）
 ├── 网络抓取（超时控制 + 字符集纠正 + net.fetch 走系统代理与证书库）
 └── 退出前 WebDAV 自动同步钩子（before-quit → 备份 → PUT）
 
 预加载 (preload.js)
-└── contextBridge 暴露 73 个受限方法，渲染层无 Node 权限
+└── contextBridge 暴露 78 个受限方法，渲染层无 Node 权限
 
 渲染层 (src/)
-├── i18n.js        五语言字典（572 键 × 5）
+├── i18n.js        五语言字典（606 键 × 5）
 ├── state.js       设置与书库状态、书架筛选排序、搜索结果筛选
 ├── library.js     四视图渲染、多选、详情
 ├── reader.js      章节阅读、排版调节、进度持久化
@@ -690,7 +857,8 @@ renderOnline();                                 // 写 #onlineSearch
 ├── text.js          编码嗅探 + 章节切分 + 字数统计
 ├── audio-meta.js    音频时长与标签
 ├── html.js          HTML 解析 + CSS 选择器子集
-├── source-engine.js 书源规则引擎
+├── extract.js       统一字段抽取器（CSS / XPath / JSONPath / 正则 四引擎 + 匹配度 + 聚合）
+├── source-engine.js 书源规则引擎（请求、并发、详情、目录、正文、换源、批量校验）
 ├── smtp.js          SMTP 客户端（STARTTLS + AUTH PLAIN/LOGIN + 附件）
 ├── webdav.js        WebDAV 客户端（PROPFIND / MKCOL / PUT / GET / DELETE）
 ├── platforms.js     微信读书 / 喜马拉雅 二维码登录与书架
@@ -711,9 +879,9 @@ renderOnline();                                 // 写 #onlineSearch
 
 | 项目 | 数值 |
 | --- | --- |
-| 代码规模 | 14,318 行（含界面与样式） |
+| 代码规模 | 15,841 行（含界面与样式） |
 | 运行时第三方依赖 | **0** |
-| 主进程 IPC 处理器 | 70 个，桥接层暴露 73 个方法 |
+| 主进程 IPC 处理器 | 74 个，桥接层暴露 78 个方法 |
 | 多语言词条 | 588 × 5 语言，全量对齐 |
 | 图标集 | 52 个内联 SVG |
 | 自动化断言 | 130 项，全部通过 |
@@ -721,7 +889,7 @@ renderOnline();                                 // 写 #onlineSearch
 
 ---
 
-## 八、运行与打包
+## 九、运行与打包
 
 ### 开发运行
 
@@ -741,25 +909,32 @@ npm run dist:win        # Windows：x64 便携版 exe
 
 | 文件 | 说明 |
 | --- | --- |
-| `Folio-1.6.0-arm64.dmg` | Apple Silicon 安装包 |
-| `Folio-1.6.0.dmg` | Intel 安装包 |
-| `Folio-1.6.0-portable.exe` | Windows 便携版，免安装 |
+| `Folio-1.7.0-arm64.dmg` | Apple Silicon 安装包 |
+| `Folio-1.7.0.dmg` | Intel 安装包 |
+| `Folio-1.7.0-portable.exe` | Windows 便携版，免安装 |
 
 > 当前构建未做代码签名。首次打开 macOS 版请在「系统设置 → 隐私与安全性」中允许运行；Windows 版可能触发 SmartScreen 提示，选择「更多信息 → 仍要运行」即可。
 
 ### 自动化验证
 
-项目内置两套自检脚本（仅在设置环境变量时触发，不影响正常启动）：
+项目内置四套自检脚本（仅在设置环境变量时触发，不影响正常启动）：
 
 ```bash
-# 功能回归：130 项断言，覆盖解析、视图、排序、筛选、多语言、壁纸自愈、阅读器、
+# 功能回归：136 项断言，覆盖解析、视图、排序、筛选、多语言、壁纸自愈、阅读器、
 # 导航、主题、字体、漫画竖滑、有声书全链路、隐私空间状态机、书源筛选与登录、
 # 有声书模块分类、独立搜索模块、侧栏徽标重算、macOS 浮层顶栏让位，
 # v1.4.0 的搜索筛选/排序、下载目录落盘、缓存分区口径、备份打包与还原、
 # 平台导入卡片与 SMTP 表单、Z-Library 域名探测 IPC 契约，
 # v1.5.0 的书源文件三种 JSON 格式解析、坏输入可读报错、对话框原始值契约，
-# 以及 v1.6.0 的菜单顺序、默认落地页、书源两级目录、搜索模块在线书源检索
+# v1.6.0 的菜单顺序、默认落地页、书源两级目录、搜索模块在线书源检索，
+# 以及 v1.7.0 的精准/模糊切换、并发线程控制、批量校验与失效清理、换源候选块
 FOLIO_SMOKE=1 npx electron . --no-sandbox --disable-gpu
+
+# 抽取引擎单测：52 项，四引擎 + 备用规则 + 匹配度 + 聚合
+node .devtools/check-extract.js
+
+# 书源引擎单测：58 项，用桩网络层跑 GET/POST/模板/charset/并发/聚合/换源/校验，不联网
+node .devtools/check-engine.js
 
 # 界面截图：生成 23 张关键页面截图到 .devtools/shots/
 FOLIO_SMOKE=1 FOLIO_RENDER=1 npx electron . --no-sandbox --disable-gpu
@@ -770,7 +945,7 @@ python3 .devtools/make-comic-fixture.py
 
 ---
 
-## 九、数据存储
+## 十、数据存储
 
 所有数据保存在本机，不上传任何服务器：
 
@@ -800,7 +975,7 @@ library/
 
 ---
 
-## 十、隐私说明
+## 十一、隐私说明
 
 - 无账号体系，无遥测，无行为上报
 - 所有书籍、笔记、进度、壁纸、字体仅存于本机
@@ -812,7 +987,7 @@ library/
 
 ---
 
-## 十一、已知限制
+## 十二、已知限制
 
 - 书源规则引擎覆盖 CSS 选择器常用子集，不含 XPath 与完整 JavaScript 规则
 - EPUB 仅解析文字与基础元信息，不渲染固定版式（EPUB3 Fixed Layout）与内嵌样式

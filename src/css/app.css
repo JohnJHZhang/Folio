@@ -1767,6 +1767,140 @@ input[type="range"]::-webkit-slider-thumb {
 .online-switch .chip { font-variant-numeric: tabular-nums; }
 
 /* ==========================================================================
+   v1.7.0：搜索策略（精准/模糊 · 并发线程） / 书源体检 / 换源
+   ========================================================================== */
+.sm-seg {
+  padding: 1px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+.sm-seg button {
+  padding: 2px 9px;
+  font-size: 10.5px;
+  border-radius: 6px;
+}
+.sm-seg.off { opacity: .45; pointer-events: none; }
+
+.online-switch .os-thread {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; color: var(--text-3);
+}
+.online-switch .os-thread .select {
+  height: 22px; min-width: 46px;
+  padding: 0 4px; font-size: 10.5px;
+}
+
+/* 失败源提示：明确列出没返回的书源，而不是静默少结果 */
+.os-failed {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-3);
+  background: var(--bg-sunken);
+  border: 1px dashed var(--line-strong);
+}
+[data-theme="dark"] .os-failed { background: rgba(255,255,255,.04); }
+
+/* 来源标签：换源数量 / 匹配度 */
+.ri-n .chip, .ri-n .sm-src {
+  margin-left: 5px;
+  font-size: 9px;
+  padding: 0 5px;
+  vertical-align: 1px;
+}
+.chip.sm-src { color: var(--accent); border-color: currentColor; }
+
+/* ---- 书源体检 ---- */
+.src-verify {
+  margin: 10px 0 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  overflow: hidden;
+}
+.src-verify .sv-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 11px;
+}
+.src-verify .sv-t {
+  font-size: 10.5px; font-weight: 660;
+  text-transform: uppercase; letter-spacing: .06em;
+  color: var(--text-3);
+}
+.src-verify .sv-list {
+  max-height: 210px; overflow-y: auto;
+  border-top: 1px solid var(--line);
+  padding: 5px 0;
+}
+.src-verify .sv-row {
+  display: flex; align-items: center; gap: 7px;
+  padding: 4px 11px;
+  font-size: 11.5px;
+}
+.src-verify .sv-ic {
+  width: 13px; flex: 0 0 13px;
+  font-size: 10px; text-align: center;
+  color: var(--accent);
+}
+.src-verify .sv-row.bad .sv-ic { color: #d4645c; }
+.src-verify .sv-name {
+  flex: 0 1 auto; max-width: 40%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-2);
+}
+.src-verify .sv-row.bad .sv-name { color: var(--text-3); text-decoration: line-through; }
+.src-verify .sv-msg {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-3); font-size: 10.5px;
+}
+
+/* ---- 换源 ---- */
+.alt-src {
+  margin: 10px 0 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+}
+[data-theme="dark"] .alt-src { background: rgba(255,255,255,.04); }
+.alt-src .as-head {
+  display: flex; align-items: center; gap: 7px;
+  margin-bottom: 7px;
+}
+.alt-src .as-t {
+  font-size: 10.5px; font-weight: 660;
+  text-transform: uppercase; letter-spacing: .06em;
+  color: var(--text-3);
+}
+.alt-src .as-list {
+  display: flex; flex-wrap: wrap; gap: 6px;
+}
+.alt-src .as-item {
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  font-size: 11px;
+  color: var(--text-2);
+  cursor: pointer;
+  max-width: 220px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: border-color .15s, color .15s;
+}
+.alt-src .as-item:hover { border-color: var(--line-strong); color: var(--text); }
+.alt-src .as-item.on {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+  cursor: default;
+}
+.alt-src .as-item[disabled] { opacity: .55; cursor: default; }
+
+/* ==========================================================================
    书源：筛选栏 / 登录面板
    ========================================================================== */
 .src-filter {

@@ -43,6 +43,11 @@
     },
     // v1.6.0：搜索模块是否同时检索已导入书源（关闭后只查本地书架）
     onlineSearch: true,
+    // v1.7.0：书源检索策略
+    sourceSearch: {
+      mode: 'fuzzy',      // fuzzy 模糊匹配 | exact 精准搜索
+      concurrency: 6,     // 并发线程数，书源多或站点限流时调低
+    },
     // 下载与缓存
     download: { dir: '', concurrency: 4, keepSource: true, autoCover: true },
     // WebDAV 备份

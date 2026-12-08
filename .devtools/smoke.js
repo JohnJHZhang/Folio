@@ -1689,6 +1689,121 @@ async function run(win) {
   const errs = await js(`window.__ERR__`);
   log('no renderer runtime errors', errs.length === 0, errs.slice(0, 3).join(' | '));
 
+  /* ==========================================================================
+     v1.7.0：精准/模糊 · 并发线程 · 书源体检 · 换源
+     （四种抽取引擎与并发聚合的单元断言见 .devtools/check-extract.js 与 check-engine.js）
+     ========================================================================== */
+
+  // 64. 搜索模块：精准 / 模糊切换 + 并发线程数控件可持久化
+  const modeFlow = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const idx = window.S.state.index;
+    idx.sources = idx.sources || [];
+    idx.sources.push({ id: 'mode-src', name: 'ModeSource', url: 'https://example.com',
+      enabled: true, search: { url: 'https://example.com/s?q={{key}}' } });
+    window.SRC._search = async () => ({ ok: true, data: [
+      { name: '夜航西飞', author: '柏瑞尔', link: 'https://example.com/b/1', sourceName: 'ModeSource' }] });
+    window.S.state.settings.onlineSearch = true;
+    window.SRC.clearOnlineCache();
+    window.App.goto('search'); await w(200);
+
+    const seg = document.getElementById('osModeSeg');
+    const th = document.getElementById('osThread');
+    const before = window.SRC.searchCfg().mode;
+    // 切到精准
+    seg.querySelector('[data-mode="exact"]').click(); await w(260);
+    const afterMode = window.S.state.settings.sourceSearch.mode;
+    const segOn = seg.querySelector('.on').dataset.mode;
+    // 改线程数
+    th.value = '2'; th.dispatchEvent(new Event('change')); await w(160);
+    const afterThread = window.S.state.settings.sourceSearch.concurrency;
+    // 复位
+    seg.querySelector('[data-mode="fuzzy"]').click(); await w(200);
+    window.SRC._search = null;
+    idx.sources = idx.sources.filter(s => s.id !== 'mode-src');
+    window.SRC.clearOnlineCache(); window.SRC.clearOnline();
+    return { before, afterMode, segOn, afterThread, clamped: window.SRC.searchCfg().concurrency,
+      offDisabled: (() => { document.getElementById('osEnabled').click();
+        const d = document.getElementById('osThread').disabled;
+        document.getElementById('osEnabled').click(); return d; })() };
+  })()`);
+  log('v1.7.0 search: exact/fuzzy toggle persists',
+    modeFlow.before === 'fuzzy' && modeFlow.afterMode === 'exact' && modeFlow.segOn === 'exact',
+    `before=${modeFlow.before} after=${modeFlow.afterMode} segOn=${modeFlow.segOn}`);
+  log('v1.7.0 search: concurrency thread control persists + disables when off',
+    modeFlow.afterThread === 2 && modeFlow.clamped === 2 && modeFlow.offDisabled === true,
+    `thread=${modeFlow.afterThread} clamped=${modeFlow.clamped} offDisabled=${modeFlow.offDisabled}`);
+
+  // 65. 书源管理：批量校验 + 清理失效
+  const verifyFlow = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const idx = window.S.state.index;
+    idx.sources = idx.sources || [];
+    const a = { id: 'vf-ok', name: '体检正常源', url: 'https://ok.test', enabled: true,
+      search: { url: '/s?q={{key}}' } };
+    const b = { id: 'vf-bad', name: '体检失效源', url: 'https://bad.test', enabled: true,
+      search: { url: '/s?q={{key}}' } };
+    idx.sources.push(a, b);
+    window.SRC._probeMany = async (pool) => ({ ok: true, data: pool.map(s => (
+      s.name === '体检正常源'
+        ? { ok: true, sourceName: s.name, count: 3 }
+        : { ok: false, sourceName: s.name, reason: 'HTTP 503' })) });
+    window.App.goto('sources');
+    window.SRC.showPane('list'); window.SRC.render(); await w(200);
+
+    document.getElementById('svProbe').click();
+    await w(500);
+    const list = document.getElementById('svList');
+    const rows = list.querySelectorAll('.sv-row').length;
+    const badRows = list.querySelectorAll('.sv-row.bad').length;
+    const state = document.getElementById('svState').textContent;
+    const cleanVisible = !document.getElementById('svClean').classList.contains('hide');
+    const healthStamped = !!(a.health && a.health.ok === true) && !!(b.health && b.health.ok === false);
+
+    document.getElementById('svClean').click();
+    await w(300);
+    const left = window.S.state.index.sources.filter(s => s.id === 'vf-ok' || s.id === 'vf-bad');
+    window.SRC._probeMany = null;
+    return { rows, badRows, state, cleanVisible, healthStamped,
+      leftIds: left.map(s => s.id).join(',') };
+  })()`);
+  log('v1.7.0 sources: batch probe lists dead sources with reasons',
+    verifyFlow.rows >= 2 && verifyFlow.badRows >= 1 && verifyFlow.cleanVisible === true &&
+    verifyFlow.healthStamped === true && /失效/.test(verifyFlow.state),
+    `rows=${verifyFlow.rows} bad=${verifyFlow.badRows} state="${verifyFlow.state}" `
+    + `cleanShown=${verifyFlow.cleanVisible} health=${verifyFlow.healthStamped}`);
+  log('v1.7.0 sources: clean removes only the dead ones',
+    verifyFlow.leftIds === 'vf-ok', `left=${verifyFlow.leftIds}`);
+
+  // 66. 换源：详情页列出候选源，点击可切换
+  const altFlow = await js(`(() => {
+    const book = {
+      name: '夜航西飞', author: '柏瑞尔', link: 'https://a.test/b/1', sourceName: 'A源',
+      sources: [
+        { sourceName: 'A源', link: 'https://a.test/b/1' },
+        { sourceName: 'B源', link: 'https://b.test/b/9', lastChapter: '第 9 章' },
+        { sourceName: 'C源', link: 'https://c.test/b/3' },
+      ],
+    };
+    const html = window.SRC._altBlock ? window.SRC._altBlock(book) : '';
+    // 只有一个源时不该渲染候选块
+    const solo = window.SRC._altBlock ? window.SRC._altBlock({
+      name: '孤本', link: 'https://x.test/1', sourceName: 'X源',
+      sources: [{ sourceName: 'X源', link: 'https://x.test/1' }],
+    }) : 'x';
+    return { hasBlock: !!html, html, soloEmpty: solo === '' };
+  })()`);
+  log('v1.7.0 change-source: candidate block exposes alternative sources',
+    altFlow.hasBlock === true && /data-alt="1"/.test(altFlow.html) && /B源/.test(altFlow.html)
+    && altFlow.soloEmpty === true,
+    `hasBlock=${altFlow.hasBlock} alts=${(altFlow.html.match(/data-alt=/g) || []).length} `
+    + `soloEmpty=${altFlow.soloEmpty}`);
+
+  // 18. 错误检查（v1.7.0 流程后复查）
+  const errs2 = await js(`window.__ERR__`);
+  log('no renderer runtime errors after v1.7.0 flows', errs2.length === 0,
+    errs2.slice(0, 3).join(' | '));
+
   // 截图
   fs.mkdirSync(SHOTS, { recursive: true });
   const shot = async (name, setup) => {

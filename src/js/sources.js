@@ -7,6 +7,8 @@
     filterText: '', filterState: 'all', loginId: null,
     /* v1.6.0：书源模块改为两级目录，pane 取值 hub（一级） / list（二级） */
     pane: 'hub',
+    /* v1.7.0：最近一次检索/校验里失败的书源，用于在结果区提示 */
+    failed: [],
   };
 
   /** 一级 / 二级目录切换；书源模块重进时保持用户上次所在层级 */
@@ -40,6 +42,54 @@
     return fn(source, keyword);
   }
   SRC.sources = sources;
+
+  /* ---- v1.7.0：搜索策略（精准/模糊 + 并发线程数） ---- */
+  function searchCfg() {
+    const st = S.state.settings;
+    if (!st.sourceSearch || typeof st.sourceSearch !== 'object') {
+      st.sourceSearch = { mode: 'fuzzy', concurrency: 6 };
+    }
+    const c = st.sourceSearch;
+    if (c.mode !== 'exact' && c.mode !== 'fuzzy') c.mode = 'fuzzy';
+    const n = Number(c.concurrency);
+    c.concurrency = Number.isFinite(n) ? Math.max(1, Math.min(12, Math.round(n))) : 6;
+    return c;
+  }
+  SRC.searchCfg = searchCfg;
+
+  /** 并发检索入口：优先走主进程的 searchMany（带聚合与排序），拿不到就退回逐源并发 */
+  async function searchPool(pool, kw, opts) {
+    opts = opts || {};
+    const cfg = searchCfg();
+    // SRC._search 被替换（冒烟测试打桩）时不能用 searchMany，
+    // 否则桩函数不生效、真的去打网络；此时统一走逐源路径。
+    const many = SRC._searchMany || (SRC._search ? null : window.folio.searchMany);
+    if (typeof many === 'function') {
+      const r = await many(pool, kw, {
+        mode: opts.mode || cfg.mode,
+        concurrency: opts.concurrency || cfg.concurrency,
+      });
+      if (r && r.ok) {
+        const d = r.data || {};
+        return { items: d.items || [], failed: d.failed || [] };
+      }
+      // 主进程报错时退化到逐源模式，保证「至少能搜」
+    }
+    const settled = await Promise.all(pool.map(async (s) => {
+      try {
+        const r = await runSearch(s, kw);
+        return { items: r && r.ok && Array.isArray(r.data) ? r.data : [], name: s.name };
+      } catch (e) {
+        return { items: [], name: s.name, reason: e.message || String(e) };
+      }
+    }));
+    const failed = settled.filter((x) => x.reason)
+      .map((x) => ({ sourceName: x.name, reason: x.reason }));
+    const items = settled.flatMap((x) => x.items);
+    items.sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
+    return { items, failed };
+  }
+  SRC.searchPool = searchPool;
 
   /** 按当前筛选条件过滤书源（名称 / 地址 / 启用状态 / 登录状态） */
   function visibleSources() {
@@ -344,13 +394,9 @@
       const box = $('#srcResults');
       box.innerHTML = `<div style="display:flex;align-items:center;gap:9px;padding:10px 0;color:var(--text-3);font-size:12px">
         <span class="spinner"></span>${esc(t('src.searching'))}</div>`;
-      const settled = await Promise.all(pool.slice(0, 6).map(async (s) => {
-        try {
-          const r = await runSearch(s, kw);
-          return r.ok ? r.data : [];
-        } catch (_) { return []; }
-      }));
-      SRC.results = settled.flat();
+      const res = await searchPool(pool, kw);
+      SRC.results = res.items;
+      SRC.failed = res.failed;
       renderResults(kw);
     };
     $('#srcSearchBtn').addEventListener('click', doSearch);
@@ -493,7 +539,115 @@
     }
     const loginCancel = $('#loginCancel');
     if (loginCancel) loginCancel.addEventListener('click', closeLogin);
+
+    /* v1.7.0：批量校验书源 → 列出失效条目 → 一键清理 */
+    const svProbe = $('#svProbe');
+    if (svProbe) svProbe.addEventListener('click', runProbeAll);
+    const svClean = $('#svClean');
+    if (svClean) svClean.addEventListener('click', cleanDeadSources);
   };
+
+  /* ==========================================================================
+     v1.7.0：书源体检 —— 批量校验 + 清理失效
+     失效源不只会拖慢搜索（每个都要等超时），还会挤占并发位，让好源排不上队。
+     ========================================================================== */
+  const VERIFY = { busy: false, results: [], done: 0, total: 0 };
+
+  /** 校验结果落库到 source.health，供列表展示与清理判断 */
+  function stampHealth(results) {
+    const now = Date.now();
+    const map = new Map(results.map((r) => [r.sourceName, r]));
+    for (const s of sources()) {
+      const r = map.get(s.name);
+      if (!r) continue;
+      s.health = {
+        ok: !!r.ok,
+        checkedAt: now,
+        count: r.count || 0,
+        reason: r.reason || '',
+      };
+    }
+    S.saveNow();
+  }
+
+  async function runProbeAll() {
+    if (VERIFY.busy) return;
+    const pool = sources().filter((s) => s.enabled !== false);
+    if (!pool.length) { UI.toast(t('src.selectFirst'), 'err'); return; }
+
+    const btn = $('#svProbe');
+    const st = $('#svState');
+    const list = $('#svList');
+    VERIFY.busy = true;
+    VERIFY.done = 0;
+    VERIFY.total = pool.length;
+    VERIFY.results = [];
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner"></span>`;
+    if (list) { list.classList.remove('hide'); list.innerHTML = ''; }
+    if (st) { st.classList.remove('hide'); st.textContent = t('src.verifyRunning', { done: 0, total: pool.length }); }
+
+    const fn = SRC._probeMany || window.folio.probeMany;
+    let results = [];
+    try {
+      const r = await fn(pool, { concurrency: searchCfg().concurrency });
+      if (r && r.ok) results = r.data || [];
+      else results = pool.map((s) => ({ ok: false, sourceName: s.name, reason: r ? r.error : '校验失败' }));
+    } catch (e) {
+      results = pool.map((s) => ({ ok: false, sourceName: s.name, reason: e.message || String(e) }));
+    }
+
+    VERIFY.busy = false;
+    VERIFY.results = results;
+    VERIFY.done = results.length;
+    btn.disabled = false;
+    btn.textContent = t('src.verifyRun');
+    stampHealth(results);
+    renderVerify();
+  }
+
+  /** 渲染体检结果：分组列出可用 / 失效，失效的给出原因 */
+  function renderVerify() {
+    const list = $('#svList');
+    const st = $('#svState');
+    const clean = $('#svClean');
+    if (!list) return;
+    const results = VERIFY.results;
+    const bad = results.filter((r) => !r.ok);
+    const good = results.filter((r) => r.ok);
+    if (st) {
+      st.classList.remove('hide');
+      st.textContent = t('src.verifyDone', { ok: good.length, bad: bad.length });
+      st.classList.toggle('accent', bad.length === 0);
+    }
+    if (clean) clean.classList.toggle('hide', bad.length === 0);
+    if (!results.length) { list.classList.add('hide'); return; }
+
+    list.classList.remove('hide');
+    const row = (r) => `
+      <div class="sv-row ${r.ok ? '' : 'bad'}">
+        <span class="sv-ic">${r.ok ? '✓' : '✕'}</span>
+        <span class="sv-name">${esc(r.sourceName)}</span>
+        <span class="sv-msg">${esc(r.ok ? t('src.verifyHit', { n: r.count || 0 }) : (r.reason || t('src.verifyFail')))}</span>
+      </div>`;
+    list.innerHTML = bad.map(row).join('') + good.map(row).join('');
+  }
+
+  /** 删除所有校验失败的启用书源 */
+  function cleanDeadSources() {
+    const dead = new Set(VERIFY.results.filter((r) => !r.ok).map((r) => r.sourceName));
+    if (!dead.size) return;
+    const keep = sources().filter((s) => !dead.has(s.name));
+    const removed = sources().length - keep.length;
+    S.state.index.sources = keep;
+    S.saveNow();
+    clearOnlineCache();
+    VERIFY.results = VERIFY.results.filter((r) => r.ok);
+    SRC.render();
+    App.refreshCounts();
+    renderVerify();
+    UI.toast(t('src.verifyCleaned', { n: removed }));
+  }
 
   /** 打开某个书源的登录面板 */
   function openLogin(id) {
@@ -539,6 +693,8 @@
      ========================================================================== */
   const ONLINE = {
     kw: '', items: [], busy: false, shown: 40,
+    /** v1.7.0：本次检索失败的书源，用于在结果区提示「哪些源没返回」 */
+    failed: [],
     /** 已成功返回过结果的关键词，避免筛选变化时重复打网络 */
     cache: new Map(),
   };
@@ -569,6 +725,7 @@
     ONLINE.items = [];
     ONLINE.busy = false;
     ONLINE.shown = 40;
+    ONLINE.failed = [];
     const box = onlineBox();
     if (box) {
       box.classList.add('hide');
@@ -617,11 +774,27 @@
           <div class="ri-m">${r.author ? `<span>${esc(r.author)}</span>` : ''}
             ${r.status ? `<span>${esc(r.status)}</span>` : ''}
             ${r.lastChapter ? `<span>${esc(r.lastChapter.slice(0, 22))}</span>` : ''}</div>
-          <div class="ri-n">${esc(r.sourceName)}</div>
+          <div class="ri-n">${esc(r.sourceName)}${srcBadges(r)}</div>
         </div>
         <button class="btn sm" data-osdl="${i}">${esc(t('src.download'))}</button>
-      </div>`).join('')}</div>`;
+      </div>`).join('')}</div>${failedNote(ONLINE.failed)}`;
     if (more) more.classList.toggle('hide', ONLINE.items.length <= ONLINE.shown);
+  }
+
+  /** v1.7.0：来源标签 —— 同一个源有多个可用站点时显示可换源数量 */
+  function srcBadges(r) {
+    const n = (r.sources && r.sources.length) || r.sourceCount || 1;
+    const extra = n > 1 ? `<span class="chip sm-src" title="${esc(t('src.altSource'))}">${esc(t('src.altCount', { n }))}</span>` : '';
+    const score = typeof r.matchScore === 'number' && r.matchScore > 0 && r.matchScore < 100
+      ? `<span class="chip">${r.matchScore}%</span>` : '';
+    return extra + score;
+  }
+
+  /** 失败源提示：明确告诉用户哪些书源没返回，而不是静默少结果 */
+  function failedNote(failed) {
+    if (!failed || !failed.length) return '';
+    const names = failed.map((f) => f.sourceName || '?').join('、');
+    return `<div class="os-failed">${esc(t('src.failedSources', { n: failed.length, names }))}</div>`;
   }
 
   /** 对全部启用书源发起并发检索；scope 为书源 id 时只查那一个 */
@@ -648,14 +821,12 @@
     ONLINE.shown = 40;
     renderOnline();
 
-    const settled = await Promise.all(pool.slice(0, ONLINE_MAX_SRC).map(async (s) => {
-      try {
-        const r = await runSearch(s, kw);
-        return r && r.ok && Array.isArray(r.data) ? r.data : [];
-      } catch (_) { return []; }
-    }));
+    const cfg = searchCfg();
+    const slice = pool.slice(0, ONLINE_MAX_SRC);
+    const res = await searchPool(slice, kw, { mode: cfg.mode, concurrency: cfg.concurrency });
     ONLINE.busy = false;
-    ONLINE.items = settled.flat();
+    ONLINE.items = res.items;
+    ONLINE.failed = res.failed;
     ONLINE.cache.set(key, ONLINE.items);
     renderOnline();
     return ONLINE.items;
@@ -687,6 +858,16 @@
     if (cnt) cnt.textContent = t('search.onlineSrcCount', { n });
     const retry = $('#osRetry');
     if (retry) retry.classList.toggle('hide', !onlineOn() || n === 0);
+    // v1.7.0：匹配模式 / 线程数回填
+    const cfg = searchCfg();
+    const seg = $('#osModeSeg');
+    if (seg) $$('button', seg).forEach((b) => b.classList.toggle('on', b.dataset.mode === cfg.mode));
+    const th = $('#osThread');
+    if (th && String(th.value) !== String(cfg.concurrency)) th.value = String(cfg.concurrency);
+    // 关闭在线检索时，策略控件一并置灰，避免误以为还能生效
+    const on = onlineOn();
+    if (seg) seg.classList.toggle('off', !on);
+    if (th) th.disabled = !on;
   }
 
   /** 绑定开关与「重新检索」：开关状态写入 settings，跨会话保留 */
@@ -714,13 +895,46 @@
         searchOnline(q, { force: true });
       });
     }
+
+    /* v1.7.0：精准 / 模糊匹配切换 —— 改变策略后缓存失效，立即重搜 */
+    const seg = $('#osModeSeg');
+    if (seg && !seg.__bound) {
+      seg.__bound = true;
+      seg.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b || !onlineOn()) return;
+        const cfg = searchCfg();
+        if (cfg.mode === b.dataset.mode) return;
+        cfg.mode = b.dataset.mode;
+        S.saveSettings();
+        syncOnlineSwitch();
+        clearOnlineCache();
+        const q = (($('#searchInput') || {}).value || '').trim();
+        if (q) searchOnline(q, { force: true });
+        UI.toast(t(cfg.mode === 'exact' ? 'search.modeExactTip' : 'search.modeFuzzyTip'));
+      });
+    }
+
+    /* v1.7.0：并发线程数 —— 只在下次检索生效，避免改一次就打一次网络 */
+    const th = $('#osThread');
+    if (th && !th.__bound) {
+      th.__bound = true;
+      th.addEventListener('change', () => {
+        const cfg = searchCfg();
+        cfg.concurrency = Number(th.value) || 6;
+        S.saveSettings();
+        syncOnlineSwitch();
+        UI.toast(t('search.threadTip', { n: cfg.concurrency }));
+      });
+    }
     syncOnlineSwitch();
   };
 
   function renderResults(kw) {
     const box = $('#srcResults');
     if (!SRC.results.length) {
-      box.innerHTML = `<div style="padding:16px 0;color:var(--text-3);font-size:12px">${esc(t('src.noResult'))}</div>`;
+      box.innerHTML = `<div style="padding:16px 0;color:var(--text-3);font-size:12px">${esc(t('src.noResult'))}</div>`
+        + failedNote(SRC.failed);
       return;
     }
     box.innerHTML = SRC.results.slice(0, 60).map((r, i) => `
@@ -731,10 +945,10 @@
           <div class="ri-m">${r.author ? `<span>${esc(r.author)}</span>` : ''}
             ${r.status ? `<span>${esc(r.status)}</span>` : ''}
             ${r.lastChapter ? `<span>${esc(r.lastChapter.slice(0, 22))}</span>` : ''}</div>
-          <div class="ri-n">${esc(r.sourceName)}</div>
+          <div class="ri-n">${esc(r.sourceName)}${srcBadges(r)}</div>
         </div>
         <button class="btn sm" data-dl="${i}">${esc(t('src.download'))}</button>
-      </div>`).join('');
+      </div>`).join('') + failedNote(SRC.failed);
   }
 
   /* ---------------- v1.4.0：下载目录 ---------------- */
@@ -811,6 +1025,9 @@
       </div>
 
       <div class="d-intro" style="max-height:132px;margin:12px 0">${esc(info2.intro || book.intro || t('dl.noIntro'))}</div>
+
+      ${altSourceBlock(book)}
+
       <div style="font-size:10.5px;font-weight:640;text-transform:uppercase;letter-spacing:.06em;color:var(--text-3);margin-bottom:7px">
         ${esc(t('src.toc'))}${chapters.length ? ' · ' + chapters.length : ''}</div>
       <div style="max-height:250px;overflow-y:auto;font-size:12px;line-height:1.9;color:var(--text-2)">
@@ -828,6 +1045,9 @@
       if (opts.from === 'online') renderOnline();
       else renderResults($('#srcSearchInput').value.trim());
     });
+
+    // v1.7.0：换源
+    bindAltSources(box, book, opts);
 
     $('#dDirPick', box).addEventListener('click', async () => {
       if (await pickDir()) {
@@ -865,6 +1085,63 @@
       btn.disabled = false; btn.textContent = old;
       if (r.ok) UI.toast(t('dl.downloaded', { path: r.data.path }));
       else UI.toast(t('msg.err', { msg: r.error }), 'err');
+    });
+  }
+
+  /* ==========================================================================
+     v1.7.0：换源
+     一本聚合结果里 sources[] 记录了所有命中该书的书源与详情页链接。
+     换源就是把当前 book 的 sourceName / link 切到另一条，后续目录与正文
+     自动走那条书源自己的规则（fetchChapterByLink 按 sourceName 找回规则）。
+     ========================================================================== */
+
+  /** 去掉当前项之后的候选源列表 */
+  function altSources(book) {
+    const all = (book && book.sources) || [];
+    return all.filter((x) => x && x.link &&
+      !(x.sourceName === book.sourceName && x.link === book.link));
+  }
+
+  function altSourceBlock(book) {
+    const alts = altSources(book);
+    if (!alts.length) return '';
+    return `
+      <div class="alt-src">
+        <div class="as-head">
+          <span class="as-t">${esc(t('src.altSource'))}</span>
+          <span class="chip">${esc(t('src.altCount', { n: alts.length + 1 }))}</span>
+        </div>
+        <div class="as-list">
+          <span class="as-item on" title="${esc(book.link || '')}">${esc(book.sourceName || '—')}</span>
+          ${alts.map((x, i) => `
+            <button class="as-item" data-alt="${i}" title="${esc(x.link || '')}">
+              ${esc(x.sourceName)}${x.lastChapter ? ` · ${esc(String(x.lastChapter).slice(0, 14))}` : ''}
+            </button>`).join('')}
+        </div>
+      </div>`;
+  }
+  /** 供冒烟测试直接验证候选源块的产物 */
+  SRC._altBlock = altSourceBlock;
+
+  /** 绑换源点击：切源后重新拉详情与目录，并更新来源标签 */
+  function bindAltSources(box, book, opts) {
+    const list = $('.as-list', box);
+    if (!list) return;
+    list.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-alt]');
+      if (!b) return;
+      const target = altSources(book)[Number(b.dataset.alt)];
+      if (!target) return;
+      b.disabled = true;
+      b.innerHTML = `<span class="spinner"></span>`;
+      // 切源：sourceName / link / sourceUrl 一起换，元数据保留（书名作者不会因换源而变）
+      const next = Object.assign({}, book, {
+        sourceName: target.sourceName,
+        sourceUrl: target.sourceUrl || book.sourceUrl,
+        link: target.link,
+      });
+      UI.toast(t('src.altSwitching', { name: target.sourceName }));
+      await showDetail(next, opts);
     });
   }
 
