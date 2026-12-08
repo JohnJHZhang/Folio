@@ -2,6 +2,150 @@
 
 ---
 
+## v1.5.0 — 2026-12-08
+
+第六个公开版本。修一处 bug：**从文件导入 .json 书源时点完毫无反应**。
+
+表面看是一个按钮失灵，实际根因在 IPC 层，一共波及九个调用点（书源导入、四方目录选择、字体导入、壁纸导入、备份导出、TXT 导出、文件导入、阅读器全屏）。本版一并修掉，并顺带给书源文件解析补了编码与错误提示的容错。
+
+### 修复
+
+#### 1. 从文件导入书源无任何响应（用户报告）
+
+**现象**：书源页点「从文件导入」，选中一个 `.json` 书源文件，确认后界面完全没动静——不弹预览、不报错、不提示。
+
+**根因**：主进程有一个统一的 IPC 包装器，把所有处理器的返回值套成 `{ ok, data }`：
+
+```js
+const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => {
+  try { return { ok: true, data: await fn(...args) }; }
+  catch (err) { return { ok: false, error: err.message }; }
+});
+```
+
+这套约定本身没问题，绝大多数通道的调用方都规规矩矩写 `if (r.ok) use(r.data)`。但三个原生对话框通道返回的是**路径数组**或**路径字符串**，渲染层一直按原始类型消费：
+
+```js
+// src/js/sources.js
+const files = await window.folio.pickFiles({
+  title: t('src.add.file'),
+  filters: [{ name: 'JSON', extensions: ['json', 'txt'] }],
+});
+if (!files.length) return;        // ← 在这里静默退出
+```
+
+`{ ok: true, data: ['/path/a.json'] }` 是个普通对象，`.length` 为 `undefined`，`!undefined` 为 `true`，函数直接 return。**没有异常、没有 toast、没有任何视觉反馈**——这就是「点了没反应」的全部原因。
+
+用 `node -e` 一行就能确认：
+
+```js
+> !({ ok: true, data: [1] }).length
+true
+```
+
+**波及范围**：全项目检索 `pickFiles` / `pickDir` / `saveFile` / `isFullScreen` 的调用点，共九个受损：
+
+| # | 文件 | 功能 | 症状 |
+| --- | --- | --- | --- |
+| 1 | `sources.js:150` | 书源文件导入 | 选完文件无反应（用户报告的） |
+| 2 | `sources.js:484` | 在线书籍下载目录 | 选目录无效，仍用旧目录 |
+| 3 | `settings.js:550` | 字体导入 | 选完字体不导入 |
+| 4 | `settings.js:597` | 壁纸导入 | 选完图片不换壁纸 |
+| 5 | `settings.js:664` | 设置里选下载目录 | 点击无反应 |
+| 6 | `settings.js:649` | 备份索引导出 | 选完路径不写文件 |
+| 7 | `library.js:749` | 工具栏导入文件 | 选完文件不导入 |
+| 8 | `library.js:574` | 详情面板导出 TXT | 选完路径不写文件 |
+| 9 | `reader.js:185` | 阅读器全屏切换 | 按钮点了没变化 |
+
+**修复思路**：不去改渲染层的九个调用点（那样每新增一处都要记得解包，同类错误还会再犯），而是让通道契约与它的实际用法对齐——给原生对话框单独一条不包装的通道：
+
+```js
+/* 原生对话框返回的是纯值（路径数组 / 路径字符串），渲染层按原始类型消费。
+   不能用 handle() 包装，否则 pickFiles() 得到 { ok, data } 而不是数组。 */
+const handleRaw = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args));
+
+handleRaw('dialog:pickFiles', ...);   // → string[]
+handleRaw('dialog:pickDir',   ...);   // → string
+handleRaw('dialog:saveFile',  ...);   // → string
+```
+
+这样改动集中在主进程三行，渲染层九处调用一行不用动，语义也变得直白：**对话框返回路径，其它通道返回结果对象**。
+
+`reader.js` 的 `isFullScreen` 不属于对话框，它返回的是布尔值，理应走 `handle()`，因此单独改成标准解包：
+
+```js
+const r = await window.folio.isFullScreen();
+const cur = r && r.ok ? r.data : false;
+window.folio.setFullScreen(!cur);
+```
+
+#### 2. 书源文件解析加固（同一链路的后续问题）
+
+修完返回值后继续走这条链路，发现即便拿到了路径，文件读取本身也脆：
+
+| 场景 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 文件不存在 / 无读权限 | 抛原始 `ENOENT` 堆栈，渲染层只看到一个英文错误码 | `无法读取文件：xxx.json（ENOENT）` |
+| 空文件 | 走到 JSON 解析才报「内容为空」 | 读盘后立即拦截「文件内容为空」 |
+| UTF-8 带 BOM | `JSON.parse` 在首字符即失败，报「不是合法 JSON」 | 检 `0xFEFF` 后剥离再解析 |
+| Windows 记事本存的 GBK | 中文变 `�`，字段名匹配不到，静默返回空列表 | 检出替换字符后按 GB18030 重新解码 |
+| JSON 语法错误 | 「书源文件不是合法 JSON」 | 同（文案保留） |
+| 合法 JSON 但字段名对不上 | `normalizeSource()` 返回空数组，弹出**空白**预览面板 | 「未识别到书源：需包含 bookSourceName/bookSourceUrl 或 name/url 字段」 |
+| 一次选多个文件 | 只处理 `files[0]` | 逐个解析并合并预览；部分失败提示「已解析 N 个书源，M 个文件失败」 |
+
+倒数第二项特别值得记一笔：`normalizeSource()` 在识别不到任何源时返回 `[]` 而不抛错，所以光修返回值还不够——用户遇到字段名不规范的文件，仍然只会看到一块空白，依旧不知道哪里错了。现在会把缺失的字段名直接说出来。
+
+多文件解析的代码：
+
+```js
+const merged = [];
+const errs = [];
+for (const f of files) {
+  const r = await window.folio.parseSourceFile(f);
+  if (r && r.ok && Array.isArray(r.data)) merged.push(...r.data);
+  else errs.push((r && r.error) || t('src.parseFail'));
+}
+if (!merged.length) { UI.toast(t('src.failed', { msg: errs[0] }), 'err'); return; }
+if (errs.length) UI.toast(t('src.partial', { n: merged.length, e: errs.length }));
+showPreview(merged);
+```
+
+### 新增文案
+
+五语言各补两键，共 10 条：
+
+| 键 | zh-CN |
+| --- | --- |
+| `src.parseFail` | 未识别到书源，请检查文件格式 |
+| `src.partial` | 已解析 {n} 个书源，{e} 个文件失败 |
+
+### 工程与验证
+
+| 项目 | v1.4.0 | v1.5.0 |
+| --- | --- | --- |
+| 冒烟断言 | 123 | **126** |
+| 多语言词条 | 572 × 5 | **574 × 5** |
+| 主进程 IPC 通道 | 70 | 70（3 个改为 `handleRaw`） |
+| 桥接层方法 | 73 | 73 |
+
+新增 3 项断言：
+
+| 断言 | 验证内容 | 实测 |
+| --- | --- | --- |
+| `source file: 3 JSON shapes all parse` | Legado 数组 / `bookSources` 包装对象 / 单对象三种写法 | `counts=2,1,1 errors=none` |
+| `source file: bad input yields readable errors` | 空文件、非法 JSON、不存在路径 | `empty="文件内容为空" broken="书源文件不是合法 JSON"` |
+| `dialog channels return raw values` | 静态校验三个对话框通道用 `handleRaw`，不再被包装 | `3/3 handleRaw` |
+
+测试夹具目录 `.devtools/fixtures/src-parse/`：`legado-array.json`、`wrapped-object.json`、`single-object.json`、`empty.json`、`broken.json`。
+
+### 版本号
+
+- `package.json` → `1.5.0`
+- 界面版本徽标 `#appVersion`、关于页 `#aboutVer` → `v1.5.0`
+- `app.js` 兜底版本字符串同步
+
+---
+
 ## v1.4.0 — 2026-12-08
 
 第五个公开版本。围绕「把外部内容搬进来、把本地数据管起来」两条线，新增五组能力：搜索筛选与排序、下载与缓存 / 备份 / WebDAV 管理、在线书籍详情与下载到指定目录、微信读书与喜马拉雅扫码导入（含 Kindle SMTP 推送）、Z-Library 原生域名探测与登录检索。

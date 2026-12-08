@@ -747,7 +747,7 @@
           ? [{ name: '漫画', extensions: ['cbz', 'zip', 'pdf', 'cbt'] }]
           : [{ name: '文本与电子书', extensions: ['epub', 'txt', 'md', 'markdown', 'text', 'log', 'htm', 'html', 'rtf'] }];
     const files = await window.folio.pickFiles({ title: t('tool.import'), filters });
-    if (!files.length) return;
+    if (!files || !files.length) return;
     await LIB.importPaths(files, kind);
   };
 

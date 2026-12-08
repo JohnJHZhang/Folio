@@ -6,7 +6,7 @@ Folio 是一款面向 macOS 与 Windows 的本地阅读客户端，采用 Apple 
 
 整个应用**不依赖任何第三方运行时库**——EPUB 解析、ZIP 解包与打包、PDF 图像流提取、HTML 选择器引擎、编码嗅探、章节切分、SMTP 客户端、WebDAV 客户端全部自研，安装包即开即用。
 
-- **当前版本**：1.4.0
+- **当前版本**：1.5.0
 - **支持平台**：macOS 11.0+（Apple Silicon / Intel）、Windows 10+（64 位）
 - **界面语言**：简体中文 · 繁體中文 · English · 한국어 · 日本語
 
@@ -424,7 +424,100 @@ Kindle 推送是自研 SMTP 客户端：多行响应（`250-` 续行 / `250 ` �
 - 版本号全线升至 1.4.0；新增 24 个 IPC 桥接方法（总数 73）；五语言词条增至 **572 × 5**，全量对齐
 - 冒烟断言由 105 项扩至 **123 项**，全部通过
 
-## 五、技术实现
+---
+
+## 五、1.5.0 变更说明
+
+本版只修一处，但它影响面比表象大得多：**从文件导入书源时点完没有任何反应**。
+
+### 根因：对话框通道被统一包装，渲染层却按原始值使用
+
+主进程有一个统一的 IPC 包装器，把每个处理器的返回值都套成 `{ ok, data }`：
+
+```js
+const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => {
+  try { return { ok: true, data: await fn(...args) }; }
+  catch (err) { return { ok: false, error: err.message }; }
+});
+```
+
+这套约定对绝大多数通道是好的——调用方统一写 `if (r.ok) use(r.data)`。但 `dialog:pickFiles` / `dialog:pickDir` / `dialog:saveFile` 这三个原生对话框通道返回的是**路径数组**或**路径字符串**，渲染层从头到尾都是按原始类型消费的：
+
+```js
+const files = await window.folio.pickFiles({ ... });   // 期望 string[]
+if (!files.length) return;                             // 实际拿到 { ok, data }
+```
+
+`{ ok, data }` 是一个普通对象，`files.length` 是 `undefined`，`!undefined === true`，于是函数在这一行就 return 了。**没有报错、没有提示、什么都没发生**——这正是用户看到的现象。
+
+更麻烦的是它不只影响书源。同一套错误在九个地方存在：
+
+| 位置 | 受影响功能 |
+| --- | --- |
+| `sources.js` · 书源文件导入 | 点「从文件导入」选完文件无反应（用户报告的） |
+| `sources.js` · 下载目录 | 在线书籍详情页选保存目录无效 |
+| `settings.js` · 字体导入 | 选完字体文件不导入 |
+| `settings.js` · 壁纸导入 | 选完图片不换壁纸 |
+| `settings.js` · 下载目录 | 设置里的下载目录选不了 |
+| `settings.js` · 备份导出 | 「备份索引」选完路径不导出 |
+| `library.js` · 文件导入 | 工具栏导入文件无反应 |
+| `library.js` · 导出 TXT | 详情面板导出选完路径不写文件 |
+| `reader.js` · 全屏切换 | 阅读器全屏按钮点了没反应（`isFullScreen` 同样被包装） |
+
+### 修复：给原生对话框单独一条「不包装」的通道
+
+没有去改动渲染层的九个调用点（那样每新增一处调用都要记得解包，很容易再犯），而是从根源上让这三个通道的契约与它们的用法一致：
+
+```js
+/* 原生对话框返回的是纯值（路径数组 / 路径字符串），渲染层按原始类型消费。
+   不能用 handle() 包装，否则 pickFiles() 得到 { ok, data } 而不是数组。 */
+const handleRaw = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args));
+
+handleRaw('dialog:pickFiles', ...);   // → string[]
+handleRaw('dialog:pickDir',   ...);   // → string
+handleRaw('dialog:saveFile',  ...);   // → string
+```
+
+`reader.js` 的 `isFullScreen` 不在对话框之列，它确实该走 `handle()`，所以单独改成标准解包：
+
+```js
+const r = await window.folio.isFullScreen();
+const cur = r && r.ok ? r.data : false;
+```
+
+### 顺带加固：书源文件解析
+
+修完返回值后继续追查这条链路，把文件读取也补上了容错：
+
+| 场景 | v1.4.0 行为 | v1.5.0 行为 |
+| --- | --- | --- |
+| 文件不存在 / 无权限 | 抛原始 `ENOENT` 堆栈 | 「无法读取文件：xxx.json（ENOENT）」 |
+| 空文件 | 「书源内容为空」 | 同（提前拦截，不进 JSON 解析） |
+| UTF-8 BOM | `JSON.parse` 在首字符失败 | 自动剥离 BOM |
+| Windows 记事本存的 GBK | 中文变乱码，字段匹配失效 | 检出替换字符后按 GB18030 重解 |
+| 语法错误的 JSON | 「不是合法 JSON」 | 同 |
+| 合法 JSON 但无可识别字段 | 静默返回空列表，预览面板空白 | 「未识别到书源：需包含 bookSourceName/bookSourceUrl 或 name/url 字段」 |
+| 一次选多个文件 | 只取第一个 | 逐个解析后合并预览，部分失败会提示「已解析 N 个，M 个失败」 |
+
+第三种情况值得单说：`normalizeSource()` 在识别不到任何书源时返回的是空数组而不是抛错，所以 v1.4.0 下即便返回值修好了，遇到字段名对不上的文件仍然只会弹出一个空预览面板，用户依旧摸不着头脑。现在这种情况会明确告诉用户缺什么字段。
+
+### 验证
+
+新增 3 项冒烟断言，共 **126 项**全部通过：
+
+| 断言 | 覆盖内容 |
+| --- | --- |
+| `source file: 3 JSON shapes all parse` | Legado 数组格式、`bookSources` 包装对象、单对象三种写法，分别解析出 2/1/1 条 |
+| `source file: bad input yields readable errors` | 空文件、非法 JSON、不存在的路径三种坏输入，错误文案均可读 |
+| `dialog channels return raw values` | 静态校验 `main.js` 中三个对话框通道使用 `handleRaw`，防止回归 |
+
+测试夹具落在 `.devtools/fixtures/src-parse/`，包含上述五种文件。
+
+### 版本号
+
+`package.json` → `1.5.0`；界面版本徽标、关于页、`app.js` 兜底字符串同步。
+
+## 六、技术实现
 
 ### 架构
 
@@ -487,12 +580,12 @@ Kindle 推送是自研 SMTP 客户端：多行响应（`250-` 续行 / `250 ` �
 | 主进程 IPC 处理器 | 70 个，桥接层暴露 73 个方法 |
 | 多语言词条 | 572 × 5 语言，全量对齐 |
 | 图标集 | 52 个内联 SVG |
-| 自动化断言 | 123 项，全部通过 |
+| 自动化断言 | 126 项，全部通过 |
 | 界面截图 | 21 张 |
 
 ---
 
-## 六、运行与打包
+## 七、运行与打包
 
 ### 开发运行
 
@@ -512,9 +605,9 @@ npm run dist:win        # Windows：x64 便携版 exe
 
 | 文件 | 说明 |
 | --- | --- |
-| `Folio-1.4.0-arm64.dmg` | Apple Silicon 安装包 |
-| `Folio-1.4.0.dmg` | Intel 安装包 |
-| `Folio-1.4.0-portable.exe` | Windows 便携版，免安装 |
+| `Folio-1.5.0-arm64.dmg` | Apple Silicon 安装包 |
+| `Folio-1.5.0.dmg` | Intel 安装包 |
+| `Folio-1.5.0-portable.exe` | Windows 便携版，免安装 |
 
 > 当前构建未做代码签名。首次打开 macOS 版请在「系统设置 → 隐私与安全性」中允许运行；Windows 版可能触发 SmartScreen 提示，选择「更多信息 → 仍要运行」即可。
 
@@ -523,11 +616,12 @@ npm run dist:win        # Windows：x64 便携版 exe
 项目内置两套自检脚本（仅在设置环境变量时触发，不影响正常启动）：
 
 ```bash
-# 功能回归：123 项断言，覆盖解析、视图、排序、筛选、多语言、壁纸自愈、阅读器、
+# 功能回归：126 项断言，覆盖解析、视图、排序、筛选、多语言、壁纸自愈、阅读器、
 # 导航、主题、字体、漫画竖滑、有声书全链路、隐私空间状态机、书源筛选与登录、
 # 有声书模块分类、独立搜索模块、侧栏徽标重算、macOS 浮层顶栏让位，
-# 以及 v1.4.0 的搜索筛选/排序、下载目录落盘、缓存分区口径、备份打包与还原、
-# 平台导入卡片与 SMTP 表单、Z-Library 域名探测 IPC 契约
+# v1.4.0 的搜索筛选/排序、下载目录落盘、缓存分区口径、备份打包与还原、
+# 平台导入卡片与 SMTP 表单、Z-Library 域名探测 IPC 契约，
+# 以及 v1.5.0 的书源文件三种 JSON 格式解析、坏输入可读报错、对话框原始值契约
 FOLIO_SMOKE=1 npx electron . --no-sandbox --disable-gpu
 
 # 界面截图：生成 21 张关键页面截图到 .devtools/shots/
@@ -539,7 +633,7 @@ python3 .devtools/make-comic-fixture.py
 
 ---
 
-## 七、数据存储
+## 八、数据存储
 
 所有数据保存在本机，不上传任何服务器：
 
@@ -569,7 +663,7 @@ library/
 
 ---
 
-## 八、隐私说明
+## 九、隐私说明
 
 - 无账号体系，无遥测，无行为上报
 - 所有书籍、笔记、进度、壁纸、字体仅存于本机
@@ -581,7 +675,7 @@ library/
 
 ---
 
-## 九、已知限制
+## 十、已知限制
 
 - 书源规则引擎覆盖 CSS 选择器常用子集，不含 XPath 与完整 JavaScript 规则
 - EPUB 仅解析文字与基础元信息，不渲染固定版式（EPUB3 Fixed Layout）与内嵌样式

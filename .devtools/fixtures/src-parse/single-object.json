@@ -1,0 +1,5 @@
+{
+  "bookSourceName": "单对象·丁",
+  "bookSourceUrl": "https://example-d.test",
+  "ruleSearch": { "bookList": "div.b", "name": "span@text" }
+}

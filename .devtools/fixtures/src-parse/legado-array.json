@@ -1,0 +1,17 @@
+[
+  {
+    "bookSourceName": "示例源·甲",
+    "bookSourceUrl": "https://example-a.test",
+    "bookSourceGroup": "示例",
+    "bookSourceComment": "数组格式",
+    "ruleSearch": { "bookList": ".list li", "name": "a@text", "bookUrl": "a@href" },
+    "ruleBookInfo": { "name": "h1@text" },
+    "ruleToc": { "chapterList": "#toc a" },
+    "ruleContent": { "content": "#content@html" }
+  },
+  {
+    "bookSourceName": "示例源·乙",
+    "bookSourceUrl": "https://example-b.test",
+    "ruleSearch": { "bookList": ".item", "name": "h3@text" }
+  }
+]

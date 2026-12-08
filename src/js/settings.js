@@ -551,7 +551,7 @@
         title: t('set.font.import'), multiple: true,
         filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'ttc', 'woff', 'woff2'] }],
       });
-      if (!files.length) return;
+      if (!files || !files.length) return;
       const added = [];
       for (const f of files) {
         const r = await window.folio.importFont(f);
@@ -598,7 +598,7 @@
         title: t('set.wallpaper.pick'), multiple: false,
         filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'heic'] }],
       });
-      if (!files.length) return;
+      if (!files || !files.length) return;
       const r = await window.folio.importWallpaper(files[0]);
       if (!r.ok) { UI.toast(t('msg.err', { msg: r.error }), 'err'); return; }
       st().wallpaper.rel = r.data.rel;

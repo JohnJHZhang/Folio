@@ -151,10 +151,22 @@
         title: t('src.add.file'),
         filters: [{ name: 'JSON', extensions: ['json', 'txt'] }],
       });
-      if (!files.length) return;
-      const r = await window.folio.parseSourceFile(files[0]);
-      if (!r.ok) { UI.toast(t('src.failed', { msg: r.error }), 'err'); return; }
-      showPreview(r.data);
+      if (!files || !files.length) return;
+      /* 支持一次选多个书源文件，逐个解析后合并成一份预览 */
+      const merged = [];
+      const errs = [];
+      for (const f of files) {
+        const r = await window.folio.parseSourceFile(f);
+        if (r && r.ok && Array.isArray(r.data)) merged.push(...r.data);
+        else errs.push((r && r.error) || t('src.parseFail'));
+      }
+      if (!merged.length) {
+        const msg = errs.length ? errs[0] : t('src.parseFail');
+        UI.toast(t('src.failed', { msg }), 'err');
+        return;
+      }
+      if (errs.length) UI.toast(t('src.partial', { n: merged.length, e: errs.length }));
+      showPreview(merged);
     });
     $('#impPaste').addEventListener('click', () => {
       $('#srcPanelUrl').classList.remove('on');
@@ -487,7 +499,6 @@
     S.saveSettings();
     return true;
   }
-
   async function showDetail(book) {
     const src = sources().find((s) => s.name === book.sourceName) || {};
     UI.toast(t('src.searching'));

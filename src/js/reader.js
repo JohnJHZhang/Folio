@@ -182,7 +182,8 @@
     $('#rdPrev').addEventListener('click', () => RD.goChapter(S.state.chapterIndex - 1, true));
     $('#rdNext').addEventListener('click', () => RD.goChapter(S.state.chapterIndex + 1, true));
     $('#rdFull').addEventListener('click', async () => {
-      const cur = await window.folio.isFullScreen();
+      const r = await window.folio.isFullScreen();
+      const cur = r && r.ok ? r.data : false;
       window.folio.setFullScreen(!cur);
     });
 

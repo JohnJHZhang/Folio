@@ -1,0 +1,10 @@
+{
+  "bookSources": [
+    {
+      "name": "包装格式·丙",
+      "url": "https://example-c.test",
+      "group": "包装",
+      "search": { "list": ".res", "name": "a@text", "link": "a@href" }
+    }
+  ]
+}

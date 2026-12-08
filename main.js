@@ -206,6 +206,9 @@ function registerIpc() {
     try { return { ok: true, data: await fn(...args) }; }
     catch (err) { return { ok: false, error: err && err.message ? err.message : String(err) }; }
   });
+  /* 原生对话框返回的是纯值（路径数组 / 路径字符串），渲染层按原始类型消费。
+     不能用 handle() 包装，否则 pickFiles() 得到 { ok, data } 而不是数组。 */
+  const handleRaw = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args));
 
   /* --- 索引 --- */
   handle('index:load', () => store.loadIndex());
@@ -249,8 +252,8 @@ function registerIpc() {
   handle('sys:setFullScreen', (v) => { if (win) win.setFullScreen(v); return true; });
   handle('sys:isFullScreen', () => (win ? win.isFullScreen() : false));
 
-  /* --- 打开对话框 --- */
-  handle('dialog:pickFiles', async (opts) => {
+  /* --- 打开对话框（返回原始值，不包装 ok/data） --- */
+  handleRaw('dialog:pickFiles', async (opts) => {
     const r = await dialog.showOpenDialog(win, {
       title: opts?.title || '选择文件',
       properties: ['openFile'].concat(opts?.multiple === false ? [] : ['multiSelections']),
@@ -258,14 +261,14 @@ function registerIpc() {
     });
     return r.canceled ? [] : r.filePaths;
   });
-  handle('dialog:pickDir', async (opts) => {
+  handleRaw('dialog:pickDir', async (opts) => {
     const r = await dialog.showOpenDialog(win, {
       title: opts?.title || '选择目录',
       properties: ['openDirectory', 'createDirectory'],
     });
     return r.canceled ? '' : r.filePaths[0];
   });
-  handle('dialog:saveFile', async (opts) => {
+  handleRaw('dialog:saveFile', async (opts) => {
     const r = await dialog.showSaveDialog(win, {
       title: opts?.title || '保存',
       defaultPath: opts?.defaultPath || path.join(app.getPath('downloads'), 'folio-export.txt'),
@@ -624,8 +627,26 @@ function registerIpc() {
 
   /* --- 书源 --- */
   handle('source:parseFile', async (filePath) => {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    return engine.normalizeSource(raw);
+    if (!filePath) throw new Error('未选择文件');
+    let buf;
+    try {
+      buf = fs.readFileSync(filePath);
+    } catch (e) {
+      throw new Error(`无法读取文件：${path.basename(filePath)}（${e.code || e.message}）`);
+    }
+    if (!buf.length) throw new Error('文件内容为空');
+    /* 书源 JSON 常见 UTF-8（可能带 BOM），也可能来自 Windows 记事本存成 GBK/GB18030 */
+    let raw = buf.toString('utf8');
+    const hasBom = raw.charCodeAt(0) === 0xfeff;
+    if (hasBom) raw = raw.slice(1);
+    if (!hasBom && /\uFFFD/.test(raw)) {
+      try { raw = new TextDecoder('gb18030').decode(buf); } catch (_) { /* 无 gb18030 支持则沿用 utf8 */ }
+    }
+    const list = engine.normalizeSource(raw);
+    if (!list.length) {
+      throw new Error('未识别到书源：需包含 bookSourceName/bookSourceUrl 或 name/url 字段');
+    }
+    return list;
   });
   handle('source:parseUrl', async (url) => {
     const res = await fetchText(url);

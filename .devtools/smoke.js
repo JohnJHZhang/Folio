@@ -6,6 +6,12 @@ const { execSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
 const SHOTS = path.join(root, '.devtools', 'shots');
+const SRC_FIX = path.join(root, '.devtools', 'fixtures', 'src-parse');
+const SRC_FIX_A = path.join(SRC_FIX, 'legado-array.json');
+const SRC_FIX_B = path.join(SRC_FIX, 'wrapped-object.json');
+const SRC_FIX_C = path.join(SRC_FIX, 'single-object.json');
+const SRC_FIX_EMPTY = path.join(SRC_FIX, 'empty.json');
+const SRC_FIX_BROKEN = path.join(SRC_FIX, 'broken.json');
 const FIX = path.join(root, '.devtools', 'fixtures');
 
 const results = [];
@@ -1538,6 +1544,49 @@ async function run(win) {
   })()`);
   log('v1.4.0 bridge methods exposed', bridge14.missing.length === 0,
     bridge14.missing.length ? 'missing ' + bridge14.missing.join(',') : `${bridge14.total} methods`);
+
+  // 55. 书源文件导入：三种常见 JSON 格式都必须能解析（回归「导入无响应」）
+  const srcParse = await js(`(async () => {
+    const paths = ${JSON.stringify([SRC_FIX_A, SRC_FIX_B, SRC_FIX_C])};
+    const out = { counts: [], errors: [] };
+    for (const p of paths) {
+      const r = await window.folio.parseSourceFile(p);
+      if (r && r.ok) out.counts.push(r.data.length);
+      else out.errors.push(r && r.error);
+    }
+    return out;
+  })()`);
+  log('source file: 3 JSON shapes all parse (legado array / wrapped / single object)',
+    srcParse.counts.length === 3 && srcParse.counts.every(n => n >= 1),
+    `counts=${srcParse.counts.join(',')} errors=${srcParse.errors.join('; ') || 'none'}`);
+
+  // 56. 书源文件：空文件 / 非法 JSON 要给可读错误，而不是静默无响应
+  const srcBad = await js(`(async () => {
+    const a = await window.folio.parseSourceFile(${JSON.stringify(SRC_FIX_EMPTY)});
+    const b = await window.folio.parseSourceFile(${JSON.stringify(SRC_FIX_BROKEN)});
+    const c = await window.folio.parseSourceFile('/no/such/file.json');
+    return {
+      empty: a && a.ok === false ? a.error : 'NOT_ERR',
+      broken: b && b.ok === false ? b.error : 'NOT_ERR',
+      missing: c && c.ok === false ? c.error : 'NOT_ERR',
+    };
+  })()`);
+  log('source file: bad input yields readable errors',
+    /空/.test(srcBad.empty) && /JSON/.test(srcBad.broken) && /无法读取|ENOENT/.test(srcBad.missing),
+    `empty="${String(srcBad.empty).slice(0, 24)}" broken="${String(srcBad.broken).slice(0, 24)}"`);
+
+  // 57. 对话框通道必须返回原始值（回归：曾被 ok/data 包装，导致 pickFiles() 不是数组）
+  // 不弹真窗：改为静态检查主进程源码里三个通道用的是 handleRaw 而非 handle
+  const dlgRaw = (() => {
+    const src = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+    const need = ['dialog:pickFiles', 'dialog:pickDir', 'dialog:saveFile'];
+    const bad = need.filter((ch) => new RegExp("handle\\(\\s*'" + ch.replace(':', ':') + "'").test(src));
+    const good = need.filter((ch) => src.includes("handleRaw('" + ch + "'"));
+    return { bad, good: good.length };
+  })();
+  log('dialog channels return raw values (not wrapped in ok/data)',
+    dlgRaw.bad.length === 0 && dlgRaw.good === 3,
+    dlgRaw.bad.length ? 'still wrapped: ' + dlgRaw.bad.join(',') : `${dlgRaw.good}/3 handleRaw`);
 
   // 18. 错误检查
   const errs = await js(`window.__ERR__`);
