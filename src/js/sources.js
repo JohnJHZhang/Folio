@@ -1,0 +1,548 @@
+/* Folio — 书源管理：导入、删减、检测、在线搜索与下载 */
+(function () {
+  'use strict';
+  const { $, $$, el, esc, t } = U;
+  const SRC = {
+    pending: [], picked: new Set(), results: [], scope: 'all', detail: null,
+    filterText: '', filterState: 'all', loginId: null,
+  };
+
+  function sources() { return S.state.index.sources || []; }
+  SRC.sources = sources;
+
+  /** 按当前筛选条件过滤书源（名称 / 地址 / 启用状态 / 登录状态） */
+  function visibleSources() {
+    const q = SRC.filterText.trim().toLowerCase();
+    return sources().filter((s) => {
+      if (q) {
+        const hay = `${s.name || ''} ${s.url || ''} ${s.group || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      const st = SRC.filterState;
+      if (st === 'on' && s.enabled === false) return false;
+      if (st === 'off' && s.enabled !== false) return false;
+      if (st === 'auth' && !(s.auth && s.auth.loggedIn)) return false;
+      return true;
+    });
+  }
+
+  SRC.render = function () {
+    const list = $('#srcList');
+    const arr = sources();
+    const shown = visibleSources();
+    const cnt = $('#srcCount');
+    if (cnt) {
+      cnt.textContent = t('src.count', { n: arr.length }) +
+        (arr.length ? ' · ' + t('src.enabledCount', { n: arr.filter((s) => s.enabled !== false).length }) : '');
+    }
+    const cntSrc = $('#cntSrc');
+    if (cntSrc) cntSrc.textContent = arr.length;
+
+    if (!arr.length) {
+      list.innerHTML = `<div class="empty" style="padding:34px 20px">
+        <div class="art" style="width:56px;height:56px;border-radius:16px">${ICON.globe}</div>
+        <p style="font-size:12.5px;color:var(--text-3)">${esc(t('src.empty'))}</p></div>`;
+    } else if (!shown.length) {
+      list.innerHTML = `<div class="empty" style="padding:30px 20px">
+        <p style="font-size:12.5px;color:var(--text-3)">${esc(t('src.filterEmpty'))}</p></div>`;
+    } else {
+      list.innerHTML = shown.map((s) => {
+        const authed = s.auth && s.auth.loggedIn;
+        return `
+        <div class="src-row ${s.enabled === false ? 'off' : ''}" data-sid="${esc(s.id)}">
+          <div class="checkbox ${s.checked ? 'on' : ''}" data-ck="1">${ICON.check}</div>
+          <div class="s-mid">
+            <div class="s-name">${esc(s.name)}
+              ${authed ? `<span class="chip accent" style="margin-left:6px;font-size:9.5px">${esc(t('src.loggedIn'))}</span>` : ''}
+            </div>
+            <div class="s-url">${esc(s.url)}</div>
+          </div>
+          <div class="switch ${s.enabled !== false ? 'on' : ''}" data-sw="1" title="${esc(t(s.enabled !== false ? 'src.enabled' : 'src.disabled'))}"></div>
+          <button class="btn sm ghost" data-login="1" title="${esc(t('src.login'))}">${esc(t(authed ? 'src.logout' : 'src.login'))}</button>
+          <button class="btn sm ghost" data-probe="1">${esc(t('src.probe'))}</button>
+          <button class="icon-btn" data-del="1" title="${esc(t('src.delete'))}">${ICON.trash}</button>
+        </div>`;
+      }).join('');
+    }
+
+    // 搜索范围下拉（只列出启用的书源）
+    const sel = $('#srcSearchScope');
+    if (sel) {
+      sel.innerHTML = `<option value="all">${esc(t('filter.all'))}</option>` +
+        arr.filter((s) => s.enabled !== false)
+          .map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+      sel.value = SRC.scope;
+    }
+    updateDelBtn();
+  };
+
+  function updateDelBtn() {
+    const n = sources().filter((s) => s.checked).length;
+    const btn = $('#srcDelSelected');
+    btn.classList.toggle('hide', n === 0);
+    btn.textContent = `${t('src.deleteSelected')} (${n})`;
+  }
+
+  SRC.focusImport = function () {
+    App.goto('sources');
+    $('#srcPanelUrl').classList.add('on');
+    setTimeout(() => $('#srcUrlInput').focus(), 60);
+  };
+
+  /* ------- 导入预览 ------- */
+  function showPreview(list) {
+    SRC.pending = list;
+    SRC.picked = new Set(list.map((_, i) => i));
+    const box = $('#srcPreviewList');
+    box.innerHTML = list.map((s, i) => `
+      <div class="src-pick" data-i="${i}">
+        <div class="checkbox on" data-ck="1">${ICON.check}</div>
+        <div style="flex:1 1 auto;min-width:0">
+          <div class="p-name">${esc(s.name)}</div>
+          <div class="p-url">${esc(s.url)}</div>
+        </div>
+        <span class="chip">${esc(Object.keys(s.search || {}).length ? t('src.rule') : '—')}</span>
+      </div>`).join('');
+    $('#srcPanelPreview').classList.add('on');
+    box.querySelectorAll('.src-pick').forEach((n) => {
+      n.addEventListener('click', (e) => {
+        const i = Number(n.dataset.i);
+        if (SRC.picked.has(i)) SRC.picked.delete(i);
+        else SRC.picked.add(i);
+        n.querySelector('.checkbox').classList.toggle('on', SRC.picked.has(i));
+      });
+    });
+  }
+
+  function doImport(list) {
+    const exist = new Set(sources().map((s) => s.name + '|' + s.url));
+    let added = 0, dup = 0;
+    for (const s of list) {
+      if (exist.has(s.name + '|' + s.url)) { dup++; continue; }
+      S.state.index.sources.push({
+        id: 'src-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        name: s.name, url: s.url, group: s.group || '',
+        comment: s.comment || '',
+        enabled: s.enabled !== false,
+        search: s.search || {}, detail: s.detail || {},
+        toc: s.toc || {}, chapter: s.chapter || {},
+        addedAt: Date.now(),
+      });
+      added++;
+    }
+    S.saveNow();
+    SRC.render();
+    App.refreshCounts();
+    $('#srcPanelPreview').classList.remove('on');
+    $('#srcPanelUrl').classList.remove('on');
+    $('#srcPanelPaste').classList.remove('on');
+    if (added) UI.toast(t('src.imported', { n: added }));
+    if (dup) UI.toast(t('src.dup'));
+  }
+
+  SRC.init = function () {
+    $('#impUrl').addEventListener('click', () => {
+      $('#srcPanelPaste').classList.remove('on');
+      $('#srcPanelUrl').classList.toggle('on');
+      setTimeout(() => $('#srcUrlInput').focus(), 60);
+    });
+    $('#impFile').addEventListener('click', async () => {
+      const files = await window.folio.pickFiles({
+        title: t('src.add.file'),
+        filters: [{ name: 'JSON', extensions: ['json', 'txt'] }],
+      });
+      if (!files.length) return;
+      const r = await window.folio.parseSourceFile(files[0]);
+      if (!r.ok) { UI.toast(t('src.failed', { msg: r.error }), 'err'); return; }
+      showPreview(r.data);
+    });
+    $('#impPaste').addEventListener('click', () => {
+      $('#srcPanelUrl').classList.remove('on');
+      $('#srcPanelPaste').classList.toggle('on');
+      setTimeout(() => $('#srcPasteArea').focus(), 60);
+    });
+
+    $('#srcUrlFetch').addEventListener('click', async () => {
+      const url = $('#srcUrlInput').value.trim();
+      if (!url) return;
+      const btn = $('#srcUrlFetch');
+      btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>`;
+      const r = await window.folio.parseSourceUrl(url);
+      btn.disabled = false; btn.textContent = t('src.fetch');
+      if (!r.ok) { UI.toast(t('src.failed', { msg: r.error }), 'err'); return; }
+      if (!r.data.length) { UI.toast(t('src.failed', { msg: 'no source found' }), 'err'); return; }
+      showPreview(r.data);
+    });
+
+    $('#srcPasteParse').addEventListener('click', async () => {
+      const txt = $('#srcPasteArea').value.trim();
+      if (!txt) return;
+      const r = await window.folio.parseSourceText(txt);
+      if (!r.ok) { UI.toast(t('src.failed', { msg: r.error }), 'err'); return; }
+      showPreview(r.data);
+    });
+
+    $('#srcPreviewAll').addEventListener('click', () => {
+      const all = SRC.picked.size !== SRC.pending.length;
+      SRC.picked = all ? new Set(SRC.pending.map((_, i) => i)) : new Set();
+      $$('#srcPreviewList .src-pick').forEach((n) => {
+        n.querySelector('.checkbox').classList.toggle('on', SRC.picked.has(Number(n.dataset.i)));
+      });
+    });
+    $('#srcPreviewConfirm').addEventListener('click', () => {
+      const list = SRC.pending.filter((_, i) => SRC.picked.has(i));
+      if (!list.length) { UI.toast(t('src.selectFirst'), 'err'); return; }
+      doImport(list);
+    });
+
+    $('#srcSelectAll').addEventListener('click', () => {
+      const all = sources().every((s) => s.checked);
+      sources().forEach((s) => { s.checked = !all; });
+      SRC.render();
+    });
+    $('#srcDelSelected').addEventListener('click', async () => {
+      const ids = new Set(sources().filter((s) => s.checked).map((s) => s.id));
+      if (!ids.size) return;
+      const ok = await UI.confirm(t('msg.confirmRemove', { n: ids.size }));
+      if (!ok) return;
+      S.state.index.sources = sources().filter((s) => !ids.has(s.id));
+      S.saveNow(); SRC.render(); App.refreshCounts();
+    });
+
+    // 行内事件（事件委托）
+    $('#srcList').addEventListener('click', async (e) => {
+      const row = e.target.closest('.src-row');
+      if (!row) return;
+      const id = row.dataset.sid;
+      const s = sources().find((x) => x.id === id);
+      if (!s) return;
+
+      if (e.target.closest('[data-ck]')) {
+        s.checked = !s.checked;
+        row.querySelector('.checkbox').classList.toggle('on', s.checked);
+        updateDelBtn();
+        return;
+      }
+      if (e.target.closest('[data-sw]')) {
+        s.enabled = s.enabled === false;
+        row.querySelector('.switch').classList.toggle('on', s.enabled !== false);
+        row.classList.toggle('off', s.enabled === false);
+        S.saveNow(); SRC.render(); return;
+      }
+      if (e.target.closest('[data-del]')) {
+        s.checked = false;
+        S.state.index.sources = sources().filter((x) => x.id !== id);
+        S.saveNow(); SRC.render(); App.refreshCounts(); return;
+      }
+      if (e.target.closest('[data-login]')) {
+        const authed = s.auth && s.auth.loggedIn;
+        if (authed) {
+          // 已登录时按钮为「退出登录」，直接清理
+          delete s.auth;
+          S.saveNow(); SRC.render();
+          UI.toast(t('src.logoutDone'));
+        } else {
+          openLogin(id);
+        }
+        return;
+      }
+      const probeBtn = e.target.closest('[data-probe]');
+      if (probeBtn) {
+        probeBtn.disabled = true;
+        const old = probeBtn.textContent;
+        probeBtn.innerHTML = `<span class="spinner"></span>`;
+        const r = await window.folio.probeSource(s);
+        probeBtn.disabled = false;
+        if (r.ok && r.data.ok) {
+          probeBtn.textContent = t('src.probeOk', { n: r.data.count });
+          UI.toast(t('src.probeOk', { n: r.data.count }));
+        } else {
+          probeBtn.textContent = old;
+          UI.toast(t('src.probeFail') + ' · ' + (r.data ? r.data.reason : r.error), 'err');
+        }
+        setTimeout(() => { probeBtn.textContent = t('src.probe'); }, 4000);
+      }
+    });
+
+    // 搜索
+    const doSearch = async () => {
+      const kw = $('#srcSearchInput').value.trim();
+      if (!kw) return;
+      SRC.scope = $('#srcSearchScope').value;
+      const pool = sources().filter((s) => s.enabled !== false &&
+        (SRC.scope === 'all' || s.id === SRC.scope));
+      if (!pool.length) { UI.toast(t('src.selectFirst'), 'err'); return; }
+      const box = $('#srcResults');
+      box.innerHTML = `<div style="display:flex;align-items:center;gap:9px;padding:10px 0;color:var(--text-3);font-size:12px">
+        <span class="spinner"></span>${esc(t('src.searching'))}</div>`;
+      const settled = await Promise.all(pool.slice(0, 6).map(async (s) => {
+        try {
+          const r = await window.folio.searchSource(s, kw, 1);
+          return r.ok ? r.data : [];
+        } catch (_) { return []; }
+      }));
+      SRC.results = settled.flat();
+      renderResults(kw);
+    };
+    $('#srcSearchBtn').addEventListener('click', doSearch);
+    $('#srcSearchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+    $('#srcResults').addEventListener('click', (e) => {
+      const dl = e.target.closest('[data-dl]');
+      if (dl) {
+        const i = Number(dl.dataset.dl);
+        download(SRC.results[i], dl);
+        return;
+      }
+      const card = e.target.closest('.result-item');
+      if (card && card.dataset.i) showDetail(SRC.results[Number(card.dataset.i)]);
+    });
+
+    /* ---- 筛选 ---- */
+    const fin = $('#srcFilterInput');
+    if (fin) {
+      fin.addEventListener('input', () => {
+        SRC.filterText = fin.value;
+        SRC.render();
+      });
+    }
+    const fsel = $('#srcFilterState');
+    if (fsel) {
+      fsel.addEventListener('change', () => {
+        SRC.filterState = fsel.value;
+        SRC.render();
+      });
+    }
+    const fclr = $('#srcFilterClear');
+    if (fclr) {
+      fclr.addEventListener('click', () => {
+        SRC.filterText = '';
+        SRC.filterState = 'all';
+        if (fin) fin.value = '';
+        if (fsel) fsel.value = 'all';
+        SRC.render();
+      });
+    }
+
+    /* ---- 登录面板 ---- */
+    const lmSeg = $('#loginModeSeg');
+    if (lmSeg) {
+      lmSeg.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        $$('button', lmSeg).forEach((x) => x.classList.toggle('on', x === b));
+        const mode = b.dataset.lm;
+        $$('.src-login-form').forEach((f) => f.classList.toggle('hide', f.dataset.mode !== mode));
+      });
+    }
+
+    const loginVerify = $('#loginVerify');
+    if (loginVerify) {
+      loginVerify.addEventListener('click', async () => {
+        const s = sources().find((x) => x.id === SRC.loginId);
+        if (!s) return;
+        const mode = ($('#loginModeSeg .on') || {}).dataset
+          ? $('#loginModeSeg .on').dataset.lm : 'cookie';
+        const cred = mode === 'cookie'
+          ? { mode: 'cookie', cookie: ($('#loginCookie') || {}).value || '' }
+          : {
+            mode: 'account',
+            username: ($('#loginUser') || {}).value || '',
+            password: ($('#loginPass') || {}).value || '',
+          };
+        if (mode === 'cookie' && !cred.cookie.trim()) {
+          UI.toast(t('src.cookieHint'), 'err');
+          return;
+        }
+        if (mode === 'account' && (!cred.username.trim() || !cred.password)) {
+          UI.toast(t('src.userHint'), 'err');
+          return;
+        }
+
+        const st = $('#loginState');
+        loginVerify.disabled = true;
+        loginVerify.innerHTML = `<span class="spinner"></span>`;
+        if (st) st.textContent = t('src.loginVerifying');
+
+        const r = await window.folio.loginSource(s, cred);
+        loginVerify.disabled = false;
+        loginVerify.textContent = t('src.verify');
+
+        if (r.ok && r.data && r.data.ok) {
+          s.auth = {
+            loggedIn: !!r.data.loggedIn,
+            cookie: r.data.cookie || '',
+            token: r.data.token || '',
+            mode,
+            user: mode === 'account' ? cred.username : '',
+            at: Date.now(),
+          };
+          S.saveNow();
+          if (st) st.textContent = r.data.loggedIn ? t('src.verifyOk') : t('src.verifyNoAuth');
+          UI.toast(r.data.loggedIn ? t('src.verifyOk') : t('src.verifyNoAuth'),
+            r.data.loggedIn ? '' : 'err');
+          SRC.render();
+        } else {
+          if (st) st.textContent = '';
+          UI.toast(t('src.verifyFail', { msg: (r.data && r.data.reason) || r.error || '—' }), 'err');
+        }
+      });
+    }
+
+    const loginLogout = $('#loginLogout');
+    if (loginLogout) {
+      loginLogout.addEventListener('click', () => {
+        const s = sources().find((x) => x.id === SRC.loginId);
+        if (!s) return;
+        delete s.auth;
+        S.saveNow();
+        SRC.render();
+        closeLogin();
+        UI.toast(t('src.logoutDone'));
+      });
+    }
+    const loginCancel = $('#loginCancel');
+    if (loginCancel) loginCancel.addEventListener('click', closeLogin);
+  };
+
+  /** 打开某个书源的登录面板 */
+  function openLogin(id) {
+    const s = sources().find((x) => x.id === id);
+    if (!s) return;
+    SRC.loginId = id;
+    const panel = $('#srcPanelLogin');
+    const name = $('#loginSrcName');
+    if (name) name.textContent = t('src.loginTitle') + ' · ' + s.name;
+    const st = $('#loginState');
+    const authed = s.auth && s.auth.loggedIn;
+    if (st) st.textContent = authed ? t('src.loggedIn') : t('src.loggedOut');
+
+    // 回填已保存的凭据，避免重复输入
+    const ck = $('#loginCookie');
+    const us = $('#loginUser');
+    const ps = $('#loginPass');
+    if (ck) ck.value = (s.auth && s.auth.cookie) || '';
+    if (us) us.value = (s.auth && s.auth.user) || '';
+    if (ps) ps.value = '';
+
+    const mode = (s.auth && s.auth.mode) || 'cookie';
+    $$('#loginModeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.lm === mode));
+    $$('.src-login-form').forEach((f) => f.classList.toggle('hide', f.dataset.mode !== mode));
+
+    const lo = $('#loginLogout');
+    if (lo) lo.style.display = authed ? '' : 'none';
+    panel.classList.add('on');
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function closeLogin() {
+    SRC.loginId = null;
+    const panel = $('#srcPanelLogin');
+    if (panel) panel.classList.remove('on');
+  }
+
+  function renderResults(kw) {
+    const box = $('#srcResults');
+    if (!SRC.results.length) {
+      box.innerHTML = `<div style="padding:16px 0;color:var(--text-3);font-size:12px">${esc(t('src.noResult'))}</div>`;
+      return;
+    }
+    box.innerHTML = SRC.results.slice(0, 60).map((r, i) => `
+      <div class="result-item" data-i="${i}">
+        <div class="ri-cover">${r.cover ? `<img src="${esc(r.cover)}" loading="lazy" onerror="this.remove()">` : U.genCoverHTML(r)}</div>
+        <div class="ri-main">
+          <div class="ri-t">${U.highlight(r.name, kw)}</div>
+          <div class="ri-m">${r.author ? `<span>${esc(r.author)}</span>` : ''}
+            ${r.status ? `<span>${esc(r.status)}</span>` : ''}
+            ${r.lastChapter ? `<span>${esc(r.lastChapter.slice(0, 22))}</span>` : ''}</div>
+          <div class="ri-n">${esc(r.sourceName)}</div>
+        </div>
+        <button class="btn sm" data-dl="${i}">${esc(t('src.download'))}</button>
+      </div>`).join('');
+  }
+
+  async function showDetail(book) {
+    const src = sources().find((s) => s.name === book.sourceName) || {};
+    UI.toast(t('src.searching'));
+    const [d, toc] = await Promise.all([
+      window.folio.sourceDetail(src, book.link),
+      window.folio.sourceToc(src, book.link),
+    ]);
+    const info = d.ok ? d.data : {};
+    const chapters = toc.ok ? toc.data : [];
+    SRC.detail = { book, src, info, chapters };
+
+    const box = $('#srcResults');
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;gap:9px;margin-bottom:12px">
+        <button class="btn ghost sm" id="dBack">${ICON.arrowLeft}${esc(t('src.back'))}</button>
+        <div style="font-size:13px;font-weight:600">${esc(info.name || book.name)}</div>
+      </div>
+      <div style="display:flex;gap:14px;margin-bottom:14px">
+        <div class="ri-cover" style="width:62px;height:86px;border-radius:6px">${(info.cover || book.cover)
+          ? `<img src="${esc(info.cover || book.cover)}">`
+          : U.genCoverHTML(book)}</div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:12.5px;font-weight:560">${esc(info.name || book.name)}</div>
+          <div style="font-size:11.5px;color:var(--text-3);margin-top:3px">${esc(info.author || book.author || '')}</div>
+          <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+            ${info.status ? `<span class="chip">${esc(info.status)}</span>` : ''}
+            ${chapters.length ? `<span class="chip accent">${esc(t('src.chapterCount', { n: chapters.length }))}</span>` : ''}
+            ${book.sourceName ? `<span class="chip">${esc(book.sourceName)}</span>` : ''}
+          </div>
+        </div>
+        <button class="btn primary" id="dDl">${esc(t('src.download'))}</button>
+      </div>
+      <div class="d-intro" style="max-height:120px;margin-bottom:12px">${esc(info.intro || book.intro || t('src.noIntro'))}</div>
+      <div style="font-size:10.5px;font-weight:640;text-transform:uppercase;letter-spacing:.06em;color:var(--text-3);margin-bottom:7px">
+        ${esc(t('src.toc'))}${chapters.length ? ' · ' + chapters.length : ''}</div>
+      <div style="max-height:260px;overflow-y:auto;font-size:12px;line-height:1.9;color:var(--text-2)">
+        ${chapters.slice(0, 400).map((c) => `<div>${esc(c.title)}</div>`).join('')}
+        ${chapters.length > 400 ? '<div style="opacity:.5">…</div>' : ''}
+      </div>
+      <div style="font-size:11px;color:var(--text-3);margin-top:10px">${esc(t('src.downloadHint'))}</div>`;
+
+    $('#dBack', box).addEventListener('click', () => renderResults($('#srcSearchInput').value.trim()));
+    $('#dDl', box).addEventListener('click', async () => {
+      if (!chapters.length) { UI.toast(t('src.noResult'), 'err'); return; }
+      const btn = $('#dDl', box);
+      await download({ ...book, ...info, link: book.link, sourceName: book.sourceName }, btn, chapters);
+    });
+  }
+
+  async function download(book, btn, chaptersPre) {
+    const src = sources().find((s) => s.name === book.sourceName) || {};
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner"></span>`;
+
+    let chapters = chaptersPre;
+    if (!chapters) {
+      const toc = await window.folio.sourceToc(src, book.link);
+      if (!toc.ok || !toc.data.length) {
+        btn.disabled = false; btn.textContent = old;
+        UI.toast(t('src.probeFail'), 'err');
+        return;
+      }
+      chapters = toc.data;
+    }
+
+    UI.job(t('src.downloading', { done: 0, total: chapters.length }), 0);
+    const unsub = window.folio.onDownloadProgress((p) => {
+      UI.job(t('src.downloading', { done: p.done, total: p.total }), p.done / p.total * 100);
+    });
+
+    const r = await window.folio.downloadBook({ source: src, book, chapters });
+    unsub();
+    UI.jobEnd();
+    btn.disabled = false;
+    btn.textContent = old;
+
+    if (!r.ok) { UI.toast(t('msg.err', { msg: r.error }), 'err'); return; }
+    S.upsertBook(r.data.book);
+    App.refreshCounts();
+    window.LIB.render();
+    UI.toast(t('src.downloaded', { name: r.data.book.title }));
+  }
+
+  window.SRC = SRC;
+})();

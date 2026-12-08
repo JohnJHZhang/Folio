@@ -1,0 +1,578 @@
+/* Folio — 应用入口：UI 基础组件、视图切换、书架、拖放、i18n 应用 */
+(function () {
+  'use strict';
+  const { $, $$, el, esc, t } = U;
+  const App = {};
+
+  /* ================= UI 基础组件 ================= */
+  const UI = {};
+
+  UI.toast = function (msg, kind) {
+    const box = $('#toasts');
+    // 同一句话只保留最新一条，避免连续切换设置时堆叠
+    U.$$('.toast', box).forEach((old) => {
+      if (old.dataset.msg === msg) { clearTimeout(old.__timer); old.remove(); }
+    });
+    const n = el('div', 'toast' + (kind === 'err' ? ' err' : ''));
+    n.dataset.msg = msg;
+    n.innerHTML = `${kind === 'err' ? ICON.info : ICON.check}<span>${esc(msg)}</span>`;
+    box.appendChild(n);
+    // 最多同时显示 3 条，超出时立刻回收最旧的
+    const all = U.$$('.toast', box);
+    if (all.length > 3) all.slice(0, all.length - 3).forEach((x) => { clearTimeout(x.__timer); x.remove(); });
+    n.__timer = setTimeout(() => {
+      n.classList.add('out');
+      setTimeout(() => n.remove(), 220);
+    }, kind === 'err' ? 3600 : 2200);
+  };
+
+  UI.confirm = function (msg, opts) {
+    return new Promise((resolve) => {
+      const scrim = $('#scrim'), sheet = $('#sheet');
+      $('#sheetTitle').textContent = (opts && opts.title) || t('msg.confirm');
+      $('#sheetText').textContent = msg;
+      $('#sheetInput').classList.add('hide');
+      $('#sheetOk').textContent = (opts && opts.ok) || t('msg.yes');
+      $('#sheetCancel').textContent = (opts && opts.cancel) || t('msg.cancel');
+      scrim.classList.add('on'); sheet.classList.add('on');
+
+      const done = (v) => {
+        scrim.classList.remove('on'); sheet.classList.remove('on');
+        $('#sheetOk').onclick = null; $('#sheetCancel').onclick = null; scrim.onclick = null;
+        resolve(v);
+      };
+      $('#sheetOk').onclick = () => done(true);
+      $('#sheetCancel').onclick = () => done(false);
+      scrim.onclick = () => done(false);
+    });
+  };
+
+  UI.prompt = function (title, def, hint) {
+    return new Promise((resolve) => {
+      const scrim = $('#scrim'), sheet = $('#sheet'), inp = $('#sheetInput');
+      $('#sheetTitle').textContent = title;
+      $('#sheetText').textContent = hint || '';
+      inp.classList.remove('hide');
+      inp.value = def || '';
+      $('#sheetOk').textContent = t('msg.confirm');
+      $('#sheetCancel').textContent = t('msg.cancel');
+      scrim.classList.add('on'); sheet.classList.add('on');
+      setTimeout(() => { inp.focus(); inp.select(); }, 60);
+
+      const done = (v) => {
+        scrim.classList.remove('on'); sheet.classList.remove('on');
+        $('#sheetOk').onclick = null; $('#sheetCancel').onclick = null;
+        inp.onkeydown = null; scrim.onclick = null;
+        resolve(v);
+      };
+      $('#sheetOk').onclick = () => done(inp.value.trim());
+      $('#sheetCancel').onclick = () => done(null);
+      scrim.onclick = () => done(null);
+      inp.onkeydown = (e) => {
+        if (e.key === 'Enter') done(inp.value.trim());
+        if (e.key === 'Escape') done(null);
+      };
+    });
+  };
+
+  function buildMenu(items) {
+    const m = $('#menu');
+    m.innerHTML = items.map((it, i) => {
+      if (it.sep) return '<div class="menu-sep"></div>';
+      if (it.labelText) return `<div class="menu-label">${esc(it.labelText)}</div>`;
+      const ico = it.icon && ICON[it.icon] ? `<span style="display:grid;place-items:center;width:15px;opacity:.75">${ICON[it.icon]}</span>` : '<span style="width:15px"></span>';
+      return `<div class="menu-item ${it.on ? 'on' : ''} ${it.danger ? 'danger' : ''}" data-mi="${i}"
+        ${it.danger ? 'style="color:#d93025"' : ''}>
+        ${ico}<span>${esc(it.label)}</span>${it.hint ? `<span class="k">${esc(it.hint)}</span>` : ''}</div>`;
+    }).join('');
+    m.querySelectorAll('[data-mi]').forEach((n) => {
+      n.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const it = items[Number(n.dataset.mi)];
+        hideMenu();
+        if (it && it.onClick) it.onClick(ev);
+      });
+    });
+    return m;
+  }
+
+  function hideMenu() { $('#menu').classList.remove('on'); }
+
+  // 记录"菜单刚被打开"，用于让打开它的那次点击不触发全局关闭
+  let menuJustOpened = false;
+
+  UI.menuAt = function (pos, items) {
+    const m = buildMenu(items);
+    m.classList.add('on');
+    m.style.left = '0px'; m.style.top = '0px';
+    const r = m.getBoundingClientRect();
+    const x = Math.min(Math.max(8, pos.x), window.innerWidth - r.width - 8);
+    const y = Math.min(Math.max(8, pos.y), window.innerHeight - r.height - 8);
+    m.style.left = x + 'px'; m.style.top = y + 'px';
+    // 同一轮点击的冒泡结束后立刻复位，后续点击照常关闭
+    menuJustOpened = true;
+    setTimeout(() => { menuJustOpened = false; }, 0);
+  };
+
+  UI.menu = function (ev, items) {
+    // 关键：菜单由本次点击打开，若让事件继续冒泡到 document，
+    // 全局的 hideMenu 会立刻把它关掉，表现为"点了没反应"
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    if (ev && ev.preventDefault) ev.preventDefault();
+    const r = ev.currentTarget && ev.currentTarget.getBoundingClientRect
+      ? ev.currentTarget.getBoundingClientRect()
+      : { left: ev.clientX, right: ev.clientX, top: ev.clientY, bottom: ev.clientY };
+    UI.menuAt({ x: r.left, y: r.bottom + 6 }, items);
+  };
+
+  UI.job = function (title, pct) {
+    const j = $('#job');
+    j.classList.add('on');
+    $('#jobTitle').textContent = title;
+    $('#jobBar').style.width = Math.max(0, Math.min(100, pct)) + '%';
+    const m = String(title).match(/(\d+)\s*\/\s*(\d+)/);
+    $('#jobNum').textContent = m ? Math.round((m[1] / m[2]) * 100) + '%' : '';
+  };
+  UI.jobEnd = function () {
+    $('#job').classList.remove('on');
+  };
+
+  window.UI = UI;
+
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('#menu')) return;
+    // 刚由本次点击打开的菜单不应被同一次点击关掉：
+    // 打开动作发生在冒泡到 document 之前，这里用一个短暂标记跳过本次
+    if (menuJustOpened) { menuJustOpened = false; return; }
+    hideMenu();
+  });
+  window.addEventListener('resize', hideMenu);
+  document.addEventListener('scroll', hideMenu, true);
+
+  /* ================= 视图切换 ================= */
+  App.goto = function (view) {
+    S.state.view = view;
+    $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
+
+    // 最近阅读、收藏、有声书与书架共用同一个视图容器（内容由 filtered() 按 view 过滤）
+    const container = (view === 'recent' || view === 'favorites' || view === 'audiobooks')
+      ? 'library' : view;
+    $$('.view').forEach((v) => v.classList.toggle('on', v.id === 'view-' + container));
+
+    const libraryish = view === 'library' || view === 'favorites' || view === 'recent'
+      || view === 'audiobooks' || view === 'search';
+    const noChrome = view === 'settings' || view === 'privacy';
+    // 详情面板只在书架类视图中出现
+    $('#detail').style.display = libraryish ? '' : 'none';
+    $('#viewSeg').classList.toggle('hide', !libraryish);
+    $('#btnSort').classList.toggle('hide', !libraryish);
+    $('#btnFilter').classList.toggle('hide', !libraryish);
+    $('#btnImport').classList.toggle('hide', noChrome);
+    $('#btnDetail').classList.toggle('hide', noChrome);
+
+    if (view === 'sources') {
+      $('#viewTitle').textContent = t('src.title');
+      $('#viewMeta').textContent = t('src.count', { n: SRC.sources().length });
+      SRC.render();
+    } else if (view === 'settings') {
+      $('#viewTitle').textContent = t('set.title');
+      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.3.0');
+      SETTINGS.render();
+    } else if (view === 'privacy') {
+      // 未设密码时先引导设置，已设密码且锁定时要求解锁
+      if (window.PRIV) PRIV.render();
+      $('#viewTitle').textContent = t('nav.privacy');
+      const n = S.privateBooks().length;
+      $('#viewMeta').textContent = t('privacy.count', { n });
+    } else if (view === 'search') {
+      $('#viewTitle').textContent = t('nav.search');
+      const n = S.filtered().length;
+      $('#viewMeta').textContent = S.state.query
+        ? t('search.resultCount', { n })
+        : t('search.hint');
+      LIB.render();
+      // 进入搜索模块即聚焦输入框，符合「点了就能打字」的预期
+      const si = $('#searchInput');
+      if (si) setTimeout(() => si.focus(), 60);
+    } else {
+      const map = {
+        recent: 'nav.recent', favorites: 'nav.favorites',
+        audiobooks: 'nav.audiobooks', library: 'nav.library',
+      };
+      const tv = t(map[view] || 'nav.library');
+      if (tv !== (map[view] || 'nav.library')) $('#viewTitle').textContent = tv;
+      LIB.render();
+    }
+    $('#content').scrollTop = 0;
+  };
+
+  /* ================= 书架侧栏 ================= */
+  function renderShelves() {
+    const box = $('#shelfList');
+    const arr = S.shelves();
+    if (!arr.length) {
+      box.innerHTML = `<div style="padding:8px 10px;font-size:11.5px;color:var(--text-3);line-height:1.5">
+        ${esc(t('shelf.new'))} · ${esc(t('shelf.folder'))}</div>`;
+      return;
+    }
+    box.innerHTML = arr.map((s) => {
+      const n = S.shelfBookCount(s.id);
+      return `<div class="shelf-item ${S.state.shelfId === s.id ? 'active' : ''}" data-shelf="${esc(s.id)}">
+        <span class="dot"></span>
+        <span class="lbl">${esc(s.name)}</span>
+        <span class="cnt">${n || ''}</span>
+        <span class="more" data-sm="${esc(s.id)}">${ICON.more}</span>
+      </div>`;
+    }).join('');
+
+    box.querySelectorAll('.shelf-item').forEach((n) => {
+      n.addEventListener('click', (e) => {
+        if (e.target.closest('[data-sm]')) return;
+        S.state.shelfId = n.dataset.shelf;
+        App.goto('library');
+        renderShelves();
+        LIB.render();
+      });
+    });
+    box.querySelectorAll('[data-sm]').forEach((n) => {
+      n.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = n.dataset.sm;
+        const s = S.shelves().find((x) => x.id === id);
+        if (!s) return;
+        UI.menu(e, [
+          {
+            label: t('shelf.menu.rename'), icon: 'text', onClick: async () => {
+              const v = await UI.prompt(t('shelf.menu.rename'), s.name);
+              if (v) { S.renameShelf(id, v); renderShelves(); LIB.render(); }
+            },
+          },
+          {
+            label: t('shelf.menu.delete'), icon: 'trash', danger: true, onClick: async () => {
+              const ok = await UI.confirm(t('shelf.confirmDelete'));
+              if (ok) { S.removeShelf(id); renderShelves(); App.goto('library'); }
+            },
+          },
+        ]);
+      });
+    });
+  }
+
+  App.refreshCounts = function () {
+    // 计数一律排除隐私条目，避免通过徽标数字泄露隐私空间规模
+    const list = S.books().filter((b) => !b.private);
+    const $cntAll = $('#cntAll');
+    const $cntFav = $('#cntFav');
+    const $cntRecent = $('#cntRecent');
+    const $cntSrc = $('#cntSrc');
+    const $cntAbook = $('#cntAbook');
+    if ($cntAll) $cntAll.textContent = list.length;
+    if ($cntFav) $cntFav.textContent = list.filter((b) => b.favorite).length;
+    if ($cntRecent) $cntRecent.textContent = list.filter((b) => b.lastReadAt).length;
+    if ($cntSrc) $cntSrc.textContent = SRC.sources().length;
+    if ($cntAbook) {
+      $cntAbook.textContent = list.filter((b) => {
+        const k = U.typeKey(b);
+        return k === 'audiobook' || k === 'audio';
+      }).length;
+    }
+    const $cntPriv = $('#cntPrivacy');
+    if ($cntPriv) $cntPriv.textContent = S.privateBooks().length;
+    renderShelves();
+  };
+
+  /* ================= 侧栏导航 ================= */
+  function bindNav() {
+    $$('.nav-item').forEach((n) => {
+      if (n.__navBound) return;
+      n.__navBound = true;
+      n.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const view = n.dataset.view;
+        if (!view) return;
+        // 从侧栏进入书架类视图时清掉书架过滤，避免“点了没反应”的错觉
+        if (view === 'library' || view === 'recent' || view === 'favorites' || view === 'audiobooks') {
+          S.state.shelfId = null;
+        }
+        App.goto(view);
+        renderShelves();
+      });
+    });
+  }
+
+  /* ================= 排序 / 筛选 / 视图按钮 ================= */
+  function bindToolbar() {
+    $$('#viewSeg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.state.settings.viewMode = b.dataset.mode;
+        $$('#viewSeg button').forEach((x) => x.classList.toggle('on', x === b));
+        S.saveSettings();
+        LIB.render();
+      });
+    });
+
+    $('#btnSort').addEventListener('click', (e) => {
+      const st = S.state.settings;
+      const keys = [
+        ['added', 'tool.sort.added'], ['title', 'tool.sort.title'], ['author', 'tool.sort.author'],
+        ['words', 'tool.sort.words'], ['progress', 'tool.sort.progress'],
+        ['size', 'tool.sort.size'], ['recent', 'tool.sort.recent'],
+      ];
+      UI.menu(e, keys.map(([k, lk]) => ({
+        label: t(lk), on: st.sortKey === k,
+        hint: st.sortKey === k ? (st.sortDir === 'asc' ? '↑' : '↓') : '',
+        onClick: () => {
+          if (st.sortKey === k) st.sortDir = st.sortDir === 'asc' ? 'desc' : 'asc';
+          else { st.sortKey = k; st.sortDir = (k === 'title' || k === 'author') ? 'asc' : 'desc'; }
+          S.saveSettings(); LIB.render();
+        },
+      })).concat([
+        { sep: true },
+        {
+          label: t('tool.asc'), on: st.sortDir === 'asc',
+          onClick: () => { st.sortDir = 'asc'; S.saveSettings(); LIB.render(); },
+        },
+        {
+          label: t('tool.desc'), on: st.sortDir === 'desc',
+          onClick: () => { st.sortDir = 'desc'; S.saveSettings(); LIB.render(); },
+        },
+      ]));
+    });
+
+    $('#btnFilter').addEventListener('click', (e) => {
+      const cur = S.state.settings.filterType;
+      const items = [['all', 'filter.all'], ['book', 'filter.book'], ['text', 'filter.text'],
+        ['comic', 'filter.comic'], ['audio', 'filter.audio'], ['fav', 'filter.fav'], ['unread', 'filter.unread'],
+        ['reading', 'filter.reading'], ['done', 'filter.done']];
+      UI.menu(e, items.map(([k, lk]) => ({
+        label: t(lk), on: cur === k,
+        onClick: () => {
+          S.state.settings.filterType = k;
+          S.saveSettings(); LIB.render();
+          UI.toast(t('msg.filterApplied', { name: t(lk) }));
+        },
+      })));
+    });
+
+    $('#btnDetail').addEventListener('click', () => LIB.toggleDetail());
+    $('#btnDetailClose').addEventListener('click', () => LIB.toggleDetail(false));
+    $('#btnSidebar').addEventListener('click', () => {
+      $('#app').classList.toggle('sidebar-collapsed');
+      S.state.settings.sidebarOpen = !$('#app').classList.contains('sidebar-collapsed');
+      S.saveSettings();
+    });
+    $('#btnImport').addEventListener('click', () => LIB.importDialog());
+    $('#btnNewShelf').addEventListener('click', async () => {
+      const v = await UI.prompt(t('shelf.new'), '', t('shelf.newName'));
+      if (!v) { return; }
+      if (S.shelves().some((s) => s.name === v)) { UI.toast(t('msg.dupName'), 'err'); return; }
+      S.addShelf(v);
+      renderShelves(); App.refreshCounts();
+      UI.toast(t('msg.shelfCreated', { name: v }));
+    });
+
+    const sq = U.debounce(() => {
+      LIB.render();
+      LIB.renderSearchMeta();
+    }, 130);
+    const $si = $('#searchInput');
+    if ($si) {
+      $si.addEventListener('input', (e) => {
+        S.state.query = e.target.value;
+        // 在书架上打字也自动进入搜索模块，否则结果无处可落
+        if (S.state.view !== 'search' && S.state.query) App.goto('search');
+        else sq();
+      });
+      $si.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { e.target.value = ''; S.state.query = ''; LIB.render(); LIB.renderSearchMeta(); }
+      });
+    }
+    const $sc = $('#searchClear');
+    if ($sc) $sc.addEventListener('click', () => LIB.clearSearch());
+  }
+
+  /* ================= 拖放导入 ================= */
+  function bindDrop() {
+    let depth = 0;
+    const dz = $('#dropzone');
+    window.addEventListener('dragenter', (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+      depth++;
+      dz.classList.add('on');
+    });
+    window.addEventListener('dragleave', () => {
+      depth = Math.max(0, depth - 1);
+      if (!depth) dz.classList.remove('on');
+    });
+    window.addEventListener('dragover', (e) => { e.preventDefault(); });
+    window.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      depth = 0;
+      dz.classList.remove('on');
+      const files = Array.from(e.dataTransfer.files || [])
+        .map((f) => { try { return window.folio.pathOf ? window.folio.pathOf(f) : f.path; } catch (_) { return f.path; } })
+        .filter(Boolean);
+      if (!files.length) return;
+      const imgs = files.filter((f) => /\.(jpe?g|png|webp|bmp|gif|heic)$/i.test(f));
+      const rest = files.filter((f) => !imgs.includes(f));
+      if (rest.length) await LIB.importPaths(rest);
+      if (imgs.length && !rest.length) {
+        const r = await window.folio.importWallpaper(imgs[0]);
+        if (r.ok) {
+          S.state.settings.wallpaper.rel = r.data.rel;
+          S.state.settings.wallpaper.name = r.data.name;
+          S.state.settings.wallpaper.dataUrl = '';
+          S.saveSettings(); SETTINGS.applyTheme(); SETTINGS.refreshWallpaperUI();
+          UI.toast(t('set.wallpaper.active', { name: r.data.name }));
+        }
+      }
+    });
+  }
+
+  /* ================= 语言 ================= */
+  App.setLanguage = async function (code) {
+    S.state.settings.language = code;
+    window.I18N.set(code);
+    S.saveSettings();
+    applyI18n();
+    await window.folio.setMenuLabels(menuLabels(code));
+    App.goto(S.state.view);
+    SETTINGS.render();
+    LIB.renderDetail();
+    UI.toast(t('msg.langChanged', { name: t('lang.' + code) }));
+  };
+
+  function menuLabels(code) {
+    const prev = window.I18N.get();
+    window.I18N.set(code);
+    const keys = ['menu.file', 'menu.edit', 'menu.view', 'menu.window', 'menu.help',
+      'menu.importBook', 'menu.importText', 'menu.importAudio', 'menu.importSource',
+      'menu.settings', 'menu.about', 'menu.quit', 'menu.close', 'menu.services',
+      'menu.hide', 'menu.hideOthers', 'menu.unhide', 'menu.undo', 'menu.redo',
+      'menu.cut', 'menu.copy', 'menu.paste', 'menu.selectAll', 'menu.lib', 'menu.sources',
+      'menu.reload', 'menu.devtools', 'menu.resetZoom', 'menu.zoomIn', 'menu.zoomOut',
+      'menu.fullscreen', 'menu.minimize', 'menu.zoom', 'menu.front'];
+    const out = {};
+    for (const k of keys) out[k] = t(k);
+    window.I18N.set(prev);
+    return out;
+  }
+
+  function applyI18n() {
+    $$('[data-i18n]').forEach((n) => {
+      const k = n.dataset.i18n;
+      const v = t(k);
+      if (v !== k) n.textContent = v;
+    });
+    // placeholder：支持 data-i18n-ph 通用属性 + 少量历史硬编码
+    $$('[data-i18n-ph]').forEach((n) => {
+      const v = t(n.dataset.i18nPh);
+      if (v && v !== n.dataset.i18nPh) n.placeholder = v;
+    });
+    const ph = {
+      '#searchInput': 'tool.search',
+      '#srcUrlInput': 'src.urlPlaceholder',
+      '#srcPasteArea': 'src.pasteHint',
+      '#srcSearchInput': 'src.searchPlaceholder',
+    };
+    for (const sel of Object.keys(ph)) {
+      const n = $(sel);
+      if (n && !n.dataset.i18nPh) n.placeholder = t(ph[sel]);
+    }
+    document.title = 'Folio — ' + t('app.tagline');
+    const tb = $('#tbTitle');
+    if (tb) tb.textContent = 'Folio';
+    $$('#viewSeg button')[0].title = t('tool.view.grid');
+    $$('#viewSeg button')[1].title = t('tool.view.list');
+    $$('#viewSeg button')[2].title = t('tool.view.compact');
+    $$('#viewSeg button')[3].title = t('tool.view.table');
+    $('#btnSort').title = t('tool.sort');
+    $('#btnFilter').title = t('tool.filter');
+    $('#btnDetail').title = t('detail.title');
+    $('#btnImport').title = t('tool.import');
+    $('#btnNewShelf').title = t('shelf.new');
+    $('#rdTocBtn').title = t('reader.toc');
+    $('#rdFull').title = t('reader.fullscreen');
+    $('#rdSet').title = t('reader.settings');
+  }
+  App.applyI18n = applyI18n;
+
+  /* ================= 启动 ================= */
+  async function boot() {
+    await S.load();
+    const st = S.state.settings;
+
+    const sys = await window.folio.sysInfo();
+    if (sys.ok) S.state.sys = sys.data;
+    document.documentElement.dataset.platform = S.state.sys.platform || 'darwin';
+
+    window.I18N.set(st.language || 'zh-CN');
+    applyI18n();
+    await window.folio.setMenuLabels(menuLabels(st.language || 'zh-CN'));
+
+    SETTINGS.applyTheme();
+    SETTINGS.init();
+    // 先加载自定义字体，再渲染设置与阅读器，避免字体选项缺失
+    try { await SETTINGS.loadFonts(); } catch (_) {}
+
+    $$('#viewSeg button').forEach((x) => x.classList.toggle('on', x.dataset.mode === st.viewMode));
+
+    LIB.renderShelves = renderShelves;
+    bindNav();
+    bindToolbar();
+    bindDrop();
+    RD.init();
+    CM.init();
+    AB.init();
+    PRIV.init();
+    SRC.init();
+
+    // 左下角作者信息
+    const ver = $('#appVersion');
+    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.3.0');
+    const gh = $('#auGithub');
+    if (gh) {
+      gh.addEventListener('click', (e) => {
+        e.preventDefault();
+        window.folio.openExternal('https://github.com/JohnJHZhang');
+      });
+    }
+
+    // 初始视图
+    const q = new URLSearchParams(location.search);
+    App.goto(q.get('view') || 'library');
+    App.refreshCounts();
+    LIB.render();
+    LIB.renderSearchMeta();
+    LIB.toggleDetail(st.detailOpen);
+    LIB.renderDetail();
+
+    if (!st.sidebarOpen) $('#app').classList.add('sidebar-collapsed');
+
+    // 菜单动作
+    window.folio.onMenu((action) => {
+      switch (action) {
+        case 'import-book': LIB.importFiles('book'); break;
+        case 'import-text': LIB.importFiles('text'); break;
+        case 'import-audio': LIB.importFiles('audio'); break;
+        case 'import-source': SRC.focusImport(); break;
+        case 'settings': App.goto('settings'); break;
+        case 'goto-library': App.goto('library'); break;
+        case 'goto-sources': App.goto('sources'); break;
+      }
+    });
+
+    // 托盘显示提示
+    setTimeout(() => {
+      if (!S.books().length) UI.toast(t('empty.desc'));
+    }, 700);
+  }
+
+  window.App = App;
+  window.LIB = window.LIB;
+
+  document.addEventListener('DOMContentLoaded', boot);
+
+  window.addEventListener('beforeunload', () => { S.saveNow(); });
+})();

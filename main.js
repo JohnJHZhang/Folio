@@ -1,0 +1,848 @@
+'use strict';
+/**
+ * Folio 主进程：窗口管理、自定义协议、IPC 服务、系统能力。
+ */
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, nativeTheme, Menu } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { pathToFileURL } = require('url');
+const { Readable } = require('stream');
+
+const store = require('./lib/store');
+const epub = require('./lib/epub');
+const textlib = require('./lib/text');
+const engine = require('./lib/source-engine');
+
+const isMac = process.platform === 'darwin';
+const isDev = !app.isPackaged;
+let win = null;
+
+/* ---------------- 自定义协议：folio-file:// ---------------- */
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'folio-file',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: false },
+}]);
+
+/**
+ * 协议约定：folio-file:///<root 相对路径>
+ * 例：folio-file:///covers/abc.jpg → <userData>/library/covers/abc.jpg
+ * 绝对路径同样支持（会先去掉前导斜杠再比对根目录），但一律做穿越校验。
+ */
+function resolveInRoot(rel) {
+  const root = store.root();
+  if (!root) return null;
+  const clean = String(rel || '').replace(/^\/+/, '');
+  if (!clean) return null;
+  const norm = path.normalize(path.resolve(root, clean));
+  const normRoot = path.normalize(root);
+  if (!norm.startsWith(normRoot + path.sep)) return null;
+  return norm;
+}
+
+function registerProtocol() {
+  protocol.handle('folio-file', async (req) => {
+    try {
+      const u = new URL(req.url);
+      // hostname 段（folio-file://covers/a.jpg）也视为根相对路径的一部分
+      let raw = u.pathname || '';
+      if (u.hostname && u.hostname !== 'localhost') raw = '/' + u.hostname + raw;
+      const abs = resolveInRoot(decodeURIComponent(raw));
+      if (!abs || !fs.existsSync(abs)) return new Response('Not Found', { status: 404 });
+      // 字体必须带正确的 MIME，否则 @font-face 会被静默丢弃
+      // 音频必须带 MIME + Content-Length + Range 支持，否则 <audio> 拿不到总时长、也无法拖动进度
+      const ext = path.extname(abs).toLowerCase();
+      const MIME = {
+        '.ttf': 'font/ttf', '.otf': 'font/otf', '.ttc': 'font/collection',
+        '.woff': 'font/woff', '.woff2': 'font/woff2',
+        '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+        '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif',
+        '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.m4b': 'audio/mp4',
+        '.aac': 'audio/aac', '.wav': 'audio/wav', '.flac': 'audio/flac',
+        '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
+        '.wma': 'audio/x-ms-wma', '.aiff': 'audio/aiff', '.aif': 'audio/aiff',
+      };
+      const type = MIME[ext];
+      // 音频自建响应：显式给出 Content-Length 并自行处理 Range，
+      // 交给 net.fetch 透传时 Chromium 拿不到长度会返回 duration=Infinity
+      if (type && type.startsWith('audio/')) {
+        const size = fs.statSync(abs).size;
+        const range = req.headers.get('Range') || req.headers.get('range');
+        if (range) {
+          const m = /bytes=(\d*)-(\d*)/.exec(range);
+          let start = m && m[1] ? parseInt(m[1], 10) : 0;
+          let end = m && m[2] ? parseInt(m[2], 10) : size - 1;
+          if (!Number.isFinite(start) || start < 0) start = 0;
+          if (!Number.isFinite(end) || end >= size) end = size - 1;
+          if (start > end) {
+            return new Response(null, {
+              status: 416,
+              headers: { 'Content-Range': `bytes */${size}`, 'Accept-Ranges': 'bytes' },
+            });
+          }
+          const stream = fs.createReadStream(abs, { start, end });
+          return new Response(Readable.toWeb(stream), {
+            status: 206,
+            headers: {
+              'Content-Type': type,
+              'Content-Length': String(end - start + 1),
+              'Content-Range': `bytes ${start}-${end}/${size}`,
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'no-cache',
+            },
+          });
+        }
+        const stream = fs.createReadStream(abs);
+        return new Response(Readable.toWeb(stream), {
+          status: 200,
+          headers: {
+            'Content-Type': type,
+            'Content-Length': String(size),
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'no-cache',
+          },
+        });
+      }
+      const res = await net.fetch(pathToFileURL(abs).toString());
+      if (!type) return res;
+      const headers = new Headers(res.headers);
+      headers.set('Content-Type', type);
+      return new Response(res.body, { status: res.status, headers });
+    } catch (e) {
+      return new Response('Bad Request: ' + e.message, { status: 400 });
+    }
+  });
+}
+
+/* ---------------- 窗口 ---------------- */
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 940,
+    minHeight: 620,
+    show: false,
+    // 与页面 --bg 保持一致，避免首帧与切换主题时露出窗口底色
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#141416' : '#f2f2f4',
+    titleBarStyle: isMac ? 'hiddenInset' : 'default',
+    trafficLightPosition: isMac ? { x: 14, y: 16 } : undefined,
+    // 不启用 vibrancy：毛玻璃由系统外观决定，会与应用内主题脱节，
+    // 表现为切到深色后标题栏/侧栏仍是浅色
+    vibrancy: undefined,
+    visualEffectState: undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+
+  win.loadFile(path.join(__dirname, 'src', 'index.html'));
+
+  win.once('ready-to-show', () => {
+    win.show();
+  });
+
+  win.on('closed', () => { win = null; });
+
+  // 外链一律走系统浏览器
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://')) e.preventDefault();
+  });
+
+  return win;
+}
+
+function sendToRenderer(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+/* ---------------- 网络抓取（统一超时 + 编码纠正） ---------------- */
+async function fetchText(url, opts = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeout || 20000);
+  try {
+    const res = await net.fetch(url, {
+      method: opts.method || 'GET',
+      headers: opts.headers,
+      body: opts.body,
+      signal: controller.signal,
+      redirect: 'follow',
+    });
+    const buf = Buffer.from(await res.arrayBuffer());
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const charset = (ct.match(/charset=([\w-]+)/) || [])[1];
+    let body;
+    if (charset && !/^utf-?8$/i.test(charset)) {
+      try { body = new TextDecoder(charset).decode(buf); } catch (_) { body = textlib.sniffDecode(buf).text; }
+    } else {
+      body = textlib.sniffDecode(buf).text;
+    }
+    return { status: res.status, body, headers: Object.fromEntries(res.headers.entries()) };
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? '请求超时' : e.message);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+engine.setNetFetcher(fetchText);
+
+/* ---------------- IPC ---------------- */
+function registerIpc() {
+  const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => {
+    try { return { ok: true, data: await fn(...args) }; }
+    catch (err) { return { ok: false, error: err && err.message ? err.message : String(err) }; }
+  });
+
+  /* --- 索引 --- */
+  handle('index:load', () => store.loadIndex());
+  handle('index:save', (idx) => { store.saveIndex(idx); return true; });
+  handle('index:patch', (patch) => {
+    const idx = store.loadIndex();
+    Object.assign(idx, patch);
+    store.saveIndex(idx);
+    return idx;
+  });
+
+  /* --- 系统信息 --- */
+  handle('sys:info', () => ({
+    platform: process.platform,
+    arch: process.arch,
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    node: process.versions.node,
+    dataRoot: store.root(),
+    home: os.homedir(),
+    dark: nativeTheme.shouldUseDarkColors,
+    locale: app.getLocale(),
+    cpus: os.cpus().length,
+    totalMem: os.totalmem(),
+  }));
+  handle('sys:theme', (mode) => {
+    nativeTheme.themeSource = mode === 'system' ? 'system' : mode;
+    const dark = nativeTheme.shouldUseDarkColors;
+    // 同步窗口底色，否则切换主题时标题栏与边角会残留旧色
+    if (win && !win.isDestroyed()) win.setBackgroundColor(dark ? '#141416' : '#f2f2f4');
+    return dark;
+  });
+  handle('sys:openPath', (p) => shell.openPath(p));
+  handle('sys:openExternal', (u) => { if (/^https?:/.test(u)) shell.openExternal(u); return true; });
+  handle('sys:showItem', (p) => { shell.showItemInFolder(p); return true; });
+  handle('sys:disk', () => store.diskUsage());
+  handle('sys:clearTmp', () => store.clearTemp());
+  handle('sys:setTitle', (t) => { if (win) win.setTitle(t); return true; });
+  handle('sys:setFullScreen', (v) => { if (win) win.setFullScreen(v); return true; });
+  handle('sys:isFullScreen', () => (win ? win.isFullScreen() : false));
+
+  /* --- 打开对话框 --- */
+  handle('dialog:pickFiles', async (opts) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: opts?.title || '选择文件',
+      properties: ['openFile'].concat(opts?.multiple === false ? [] : ['multiSelections']),
+      filters: opts?.filters || [{ name: '所有文件', extensions: ['*'] }],
+    });
+    return r.canceled ? [] : r.filePaths;
+  });
+  handle('dialog:pickDir', async (opts) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: opts?.title || '选择目录',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return r.canceled ? '' : r.filePaths[0];
+  });
+  handle('dialog:saveFile', async (opts) => {
+    const r = await dialog.showSaveDialog(win, {
+      title: opts?.title || '保存',
+      defaultPath: opts?.defaultPath || path.join(app.getPath('downloads'), 'folio-export.txt'),
+      filters: opts?.filters,
+    });
+    return r.canceled ? '' : r.filePath;
+  });
+
+  /* --- 导入书籍 --- */
+  handle('book:import', async (filePath) => {
+    const ext = path.extname(filePath).toLowerCase();
+    const st = fs.statSync(filePath);
+    const base = path.basename(filePath, ext);
+    const id = store.hashId(filePath + ':' + st.size + ':' + st.mtimeMs);
+    const sizeMB = Math.round(st.size / 104857.6) / 10;
+
+    if (ext === '.epub') {
+      const parsed = epub.parseEpub(fs.readFileSync(filePath));
+      const bookId = id;
+      store.saveBookText(bookId, parsed.chapters);
+      let cover = '', coverUrl = '';
+      if (parsed.cover) {
+        cover = store.saveCover(bookId, parsed.cover.buffer, parsed.cover.ext);
+        coverUrl = store.coverUrl(cover);
+      }
+      return {
+        book: {
+          id: bookId,
+          type: 'book',
+          format: 'EPUB',
+          title: parsed.title || base,
+          author: parsed.author,
+          publisher: parsed.publisher,
+          language: parsed.language,
+          intro: parsed.description,
+          cover, coverUrl,
+          chapters: parsed.chapters.length,
+          words: textlib.countWords(parsed.chapters.map((c) => c.text).join('')),
+          bytes: st.size,
+          sizeLabel: sizeMB + ' MB',
+          importedAt: Date.now(),
+          addedAt: Date.now(),
+          origin: filePath,
+          progress: 0,
+          lastChapter: 0,
+          favorite: false,
+          shelfId: null,
+          tags: [],
+        },
+        chapters: parsed.chapters.map((c, i) => ({ index: i, title: c.title })),
+      };
+    }
+
+    // 纯文本族
+    const raw = fs.readFileSync(filePath);
+    const { text, encoding } = textlib.sniffDecode(raw);
+    const chapters = textlib.splitChapters(text);
+    const bookId = id;
+    store.saveBookText(bookId, chapters);
+    const firstPara = text.split('\n').map((s) => s.trim()).find((s) => s.length > 12) || '';
+    return {
+      book: {
+        id: bookId,
+        type: 'book',
+        format: ext.replace('.', '').toUpperCase() || 'TXT',
+        title: base,
+        author: '',
+        intro: firstPara.slice(0, 200),
+        cover: '',
+        chapters: chapters.length,
+        words: textlib.countWords(text),
+        bytes: st.size,
+        sizeLabel: sizeMB + ' MB',
+        encoding,
+        importedAt: Date.now(),
+        addedAt: Date.now(),
+        origin: filePath,
+        progress: 0,
+        lastChapter: 0,
+        favorite: false,
+        shelfId: null,
+        tags: [],
+      },
+      chapters: chapters.map((c, i) => ({ index: i, title: c.title })),
+    };
+  });
+
+  /* --- 导入文本素材 / 音频 --- */
+  handle('media:importText', (filePath) => {
+    const raw = fs.readFileSync(filePath);
+    const { text, encoding } = textlib.sniffDecode(raw);
+    const imp = store.importText(filePath);
+    const st = fs.statSync(filePath);
+    const chapters = textlib.splitChapters(text);
+    const bookId = store.hashId(imp.rel + st.size);
+    store.saveBookText(bookId, chapters);
+    return {
+      id: bookId,
+      type: 'text',
+      relPath: imp.rel,
+      format: path.extname(filePath).replace('.', '').toUpperCase() || 'TXT',
+      title: path.basename(filePath, path.extname(filePath)),
+      rel: imp.rel,
+      encoding,
+      chars: text.length,
+      words: textlib.countWords(text),
+      lines: text.split('\n').length,
+      bytes: st.size,
+      sizeLabel: (Math.round(st.size / 104857.6) / 10) + ' MB',
+      preview: text.slice(0, 800),
+      addedAt: Date.now(),
+      favorite: false,
+      shelfId: null,
+      tags: [],
+      origin: filePath,
+    };
+  });
+
+  handle('media:importAudio', async (filePath) => {
+    const st = fs.statSync(filePath);
+    const imp = store.importAudio(filePath);
+    const ext = path.extname(filePath).replace('.', '').toUpperCase();
+    return {
+      id: store.hashId(imp.rel + st.size),
+      type: 'audio',
+      format: ext,
+      title: path.basename(filePath, path.extname(filePath)),
+      rel: imp.rel,
+      relPath: imp.rel,
+      bytes: st.size,
+      sizeLabel: (Math.round(st.size / 104857.6) / 10) + ' MB',
+      addedAt: Date.now(),
+      favorite: false,
+      shelfId: null,
+      tags: [],
+      origin: filePath,
+      duration: 0,
+    };
+  });
+
+  /* --- 有声书：多音轨作为一个条目 --- */
+  handle('audio:importBook', async (filePaths) => {
+    const list = (Array.isArray(filePaths) ? filePaths : [filePaths]).filter(Boolean);
+    if (!list.length) throw new Error('没有选择文件');
+    const AUDIO_EXT = ['.mp3', '.m4a', '.m4b', '.wav', '.aac', '.flac', '.ogg', '.opus', '.wma', '.aiff'];
+    const tracks = [];
+    let totalBytes = 0;
+    for (const fp of list) {
+      const ext = path.extname(fp).toLowerCase();
+      if (!AUDIO_EXT.includes(ext)) continue;
+      const st = fs.statSync(fp);
+      const imp = store.importAudio(fp);
+      totalBytes += st.size;
+      tracks.push({
+        title: path.basename(fp, path.extname(fp)),
+        rel: imp.rel,
+        url: store.fileUrl(imp.rel),
+        bytes: st.size,
+        ext: ext.replace('.', '').toUpperCase(),
+        origin: fp,
+      });
+    }
+    if (!tracks.length) throw new Error('没有可导入的音频文件');
+    // 多轨按文件名自然排序，保证章节顺序正确
+    const nat = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
+    tracks.sort(nat);
+    const first = list[0];
+    const baseId = store.hashId(tracks.map((t) => t.rel).join('|') + totalBytes);
+    const folder = path.basename(path.dirname(first));
+    const title = tracks.length === 1
+      ? tracks[0].title
+      : (folder && folder !== '.' ? folder : tracks[0].title.replace(/[\s_-]*\d+$/, '') || '有声书');
+    // 封面：从音频文件内嵌图提取（ID3 APIC / FLAC picture），失败则不设
+    let coverRel = '', coverUrl = '';
+    try {
+      const cov = require('./lib/audio-meta').readCover(first);
+      if (cov) {
+        coverRel = store.saveCover(baseId, cov.data, cov.ext);
+        coverUrl = store.coverUrl(coverRel);
+      }
+    } catch (_) {}
+    // 时长：优先读容器头，读不到交给渲染层用 <audio> 实测
+    let duration = 0;
+    try { duration = require('./lib/audio-meta').readDuration(first) || 0; } catch (_) {}
+    return {
+      id: baseId,
+      type: 'audiobook',
+      format: tracks.length > 1 ? 'MULTI' : tracks[0].ext,
+      title,
+      author: '',
+      rel: tracks[0].rel,
+      bytes: totalBytes,
+      sizeLabel: (Math.round(totalBytes / 104857.6) / 10) + ' MB',
+      addedAt: Date.now(),
+      favorite: false,
+      shelfId: null,
+      tags: [],
+      origin: first,
+      cover: coverRel,
+      coverUrl,
+      duration,
+      tracks,
+      progress: 0,
+      lastTrack: 0,
+      lastTime: 0,
+    };
+  });
+
+  handle('audio:deleteBook', (bookId) => {
+    const t = store.loadBookText(bookId);
+    const rels = (t && Array.isArray(t.chapters) ? t.chapters : []).map((c) => c.rel).filter(Boolean);
+    for (const rel of rels) {
+      try { fs.unlinkSync(store.p(rel)); } catch (_) {}
+    }
+    store.deleteBookText(bookId);
+    store.deleteCover(bookId);
+    return true;
+  });
+
+  /* --- 自定义字体 --- */
+  handle('font:import', async (filePath) => {
+    const imp = store.importFont(filePath);
+    return Object.assign({ url: store.fileUrl(imp.rel) }, imp);
+  });
+  handle('font:delete', (rel) => store.deleteFont(rel));
+  handle('font:list', () => store.listFonts());
+
+  /* --- 漫画 --- */
+  handle('comic:import', async (filePath) => {
+    const comic = require('./lib/comic');
+    const st = fs.statSync(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    const kind = comic.detectKind(filePath);
+    if (!kind) throw new Error('不支持的漫画格式：' + ext);
+    if (kind === 'tar') throw new Error('暂不支持 CBT（TAR）格式，请转为 CBZ 或 PDF');
+
+    const baseId = store.hashId(filePath + st.size + st.mtimeMs);
+    const title = path.basename(filePath, path.extname(filePath));
+    const buf = fs.readFileSync(filePath);
+    const pages = [];
+
+    if (kind === 'zip') {
+      const z = comic.readComicZip(buf);
+      z.pageNames.forEach((name, i) => {
+        const data = z.read(name);
+        if (!data || !data.length) return;
+        const pext = path.extname(name).toLowerCase() || '.jpg';
+        const rel = store.writeComicPage(baseId, i + 1, data, pext);
+        pages.push({ index: i + 1, rel, url: store.fileUrl(rel), bytes: data.length });
+      });
+    } else if (kind === 'pdf') {
+      const p = comic.readComicPdf(buf);
+      let i = 0;
+      for (const img of p.pages) {
+        i++;
+        if (!img.ext) continue;
+        const rel = store.writeComicPage(baseId, i, img.data, img.ext);
+        pages.push({ index: i, rel, url: store.fileUrl(rel), bytes: img.data.length,
+          width: img.width, height: img.height });
+      }
+      if (!pages.length) {
+        store.deleteComicDir(baseId);
+        throw new Error('该 PDF 未包含可提取的图片页');
+      }
+    }
+
+    if (!pages.length) throw new Error('没有解析出任何页面');
+
+    // 页面清单落盘，打开时不必再扫描目录
+    store.saveBookText(baseId, pages.map((p) => ({ title: 'Page ' + p.index, rel: p.rel, text: '' })));
+
+    // 封面取第一页（coverUrl 供书架直接渲染，cover 供导出/迁移）
+    let coverRel = '', coverUrl = '';
+    try {
+      const first = fs.readFileSync(store.p(pages[0].rel));
+      coverRel = store.saveCover(baseId, first, path.extname(pages[0].rel));
+      coverUrl = store.coverUrl(coverRel);
+    } catch (_) {}
+
+    return {
+      id: baseId,
+      type: 'comic',
+      format: kind === 'pdf' ? 'PDF' : 'CBZ',
+      title,
+      author: '',
+      rel: '',
+      relPath: '',
+      bytes: st.size,
+      sizeLabel: (Math.round(st.size / 104857.6) / 10) + ' MB',
+      addedAt: Date.now(),
+      favorite: false,
+      shelfId: null,
+      tags: [],
+      origin: filePath,
+      cover: coverRel,
+      coverUrl,
+      comic: {
+        dir: 'comics/' + baseId,
+        pageCount: pages.length,
+        pages,
+      },
+      progress: 0,
+      lastPage: 0,
+    };
+  });
+  handle('comic:delete', (comicId) => {
+    store.deleteComicDir(comicId);   // 解包出的页面目录
+    store.deleteBookText(comicId);   // 页面清单 books/<id>.json
+    store.deleteCover(comicId);      // 首帧封面
+    return true;
+  });
+  handle('comic:pages', (comicId) => {
+    const t = store.loadBookText(comicId);
+    if (t && Array.isArray(t.chapters)) {
+      return { pages: t.chapters.map((c, i) => ({ index: i, rel: c.rel, url: store.fileUrl(c.rel) })) };
+    }
+    // 目录扫描兜底
+    const dir = store.p('comics', comicId);
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (_) { return { pages: [] }; }
+    return {
+      pages: names
+        .filter((n) => /\.(jpe?g|png|webp|gif|bmp|avif|jp2)$/i.test(n))
+        .sort(require('./lib/comic').naturalCmp)
+        .map((n, i) => { const rel = 'comics/' + comicId + '/' + n;
+          return { index: i, rel, url: store.fileUrl(rel) }; }),
+    };
+  });
+
+  /* --- 正文读取 --- */
+  handle('book:chapters', (bookId) => {
+    const t = store.loadBookText(bookId);
+    if (!t) return { chapters: [] };
+    return { chapters: t.chapters.map((c, i) => ({ index: i, title: c.title, length: c.text.length })) };
+  });
+  handle('book:chapter', (bookId, index) => {
+    const t = store.loadBookText(bookId);
+    if (!t || !t.chapters[index]) return null;
+    return { title: t.chapters[index].title, text: t.chapters[index].text, total: t.chapters.length };
+  });
+  handle('book:chaptersText', (bookId) => {
+    const t = store.loadBookText(bookId);
+    return t ? t.chapters : [];
+  });
+  handle('book:deleteText', (bookId) => {
+    store.deleteBookText(bookId);
+    store.deleteCover(bookId);
+    return true;
+  });
+
+  /* --- 书源 --- */
+  handle('source:parseFile', async (filePath) => {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    return engine.normalizeSource(raw);
+  });
+  handle('source:parseUrl', async (url) => {
+    const res = await fetchText(url);
+    return engine.normalizeSource(res.body);
+  });
+  handle('source:parseText', (txt) => engine.normalizeSource(txt));
+  handle('source:search', async (source, keyword, page) => engine.searchSource(source, keyword, page || 1));
+  handle('source:detail', async (source, bookUrl) => engine.fetchDetail(source, bookUrl));
+  handle('source:toc', async (source, bookUrl) => engine.fetchToc(source, bookUrl));
+  handle('source:chapter', async (source, chapterUrl) => engine.fetchChapter(source, chapterUrl));
+  handle('source:probe', async (source) => engine.probeSource(source));
+  handle('source:login', async (source, cred) => engine.verifyLogin(source, cred || {}));
+
+  /* --- 网络书入库 --- */
+  handle('net:downloadBook', async (payload) => {
+    const { source, book, chapters, concurrency = 4 } = payload;
+    const id = 'net-' + store.hashId(book.sourceUrl + book.link);
+    const existing = store.loadBookText(id);
+    const out = existing ? existing.chapters.slice() : new Array(chapters.length).fill(null);
+    let done = 0;
+    const queue = chapters.map((c, i) => ({ c, i })).filter((x) => !out[x.i]);
+
+    async function worker() {
+      while (queue.length) {
+        const { c, i } = queue.shift();
+        try {
+          const r = await engine.fetchChapter(source, c.url);
+          out[i] = { title: c.title || r.title, text: r.content || '（本章内容为空）' };
+        } catch (e) {
+          out[i] = { title: c.title, text: '（本章抓取失败：' + e.message + '）' };
+        }
+        done++;
+        sendToRenderer('net:progress', { bookId: id, done, total: chapters.length });
+        if (done % 5 === 0) store.saveBookText(id, out.filter(Boolean));
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, 8) }, worker));
+    const finalChapters = out.map((c, i) => c || { title: chapters[i].title, text: '（未抓取）' });
+    store.saveBookText(id, finalChapters);
+
+    let cover = '', coverUrl = '';
+    if (book.cover) {
+      try {
+        const res = await net.fetch(book.cover);
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > 1024) {
+          cover = store.saveCover(id, buf, path.extname(new URL(book.cover).pathname) || '.jpg');
+          coverUrl = store.coverUrl(cover);
+        }
+      } catch (_) {}
+    }
+
+    return {
+      book: {
+        id, type: 'book', format: 'NET',
+        title: book.name, author: book.author, intro: book.intro || '',
+        cover, coverUrl, chapters: finalChapters.length,
+        words: textlib.countWords(finalChapters.map((c) => c.text).join('')),
+        sizeLabel: '在线书源', sourceName: book.sourceName,
+        sourceUrl: book.sourceUrl, link: book.link, sourceId: source.name,
+        addedAt: Date.now(), progress: 0, lastChapter: 0,
+        favorite: false, shelfId: null, tags: [],
+      },
+      chapters: finalChapters.map((c, i) => ({ index: i, title: c.title })),
+    };
+  });
+
+  /* --- 壁纸 --- */
+  handle('wallpaper:import', (filePath) => {
+    const buf = fs.readFileSync(filePath);
+    const rel = store.saveWallpaper(buf, path.extname(filePath));
+    return { rel: rel.split(path.sep).join('/'), url: 'folio-file:///' + encodeURI(rel.split(path.sep).join('/')),
+      bytes: buf.length,
+      name: path.basename(filePath) };
+  });
+  handle('wallpaper:read', (filePath) => {
+    const buf = fs.readFileSync(filePath);
+    return { data: buf.toString('base64'), bytes: buf.length, name: path.basename(filePath) };
+  });
+
+  /* --- 导出 --- */
+  handle('export:text', (target, content) => {
+    fs.writeFileSync(target, content, 'utf8');
+    return true;
+  });
+  handle('export:json', (target, obj) => {
+    fs.writeFileSync(target, JSON.stringify(obj, null, 2), 'utf8');
+    return true;
+  });
+  handle('export:copyBuffer', (target, b64) => {
+    fs.writeFileSync(target, Buffer.from(b64, 'base64'));
+    return true;
+  });
+
+  /* --- 语言 --- */
+  handle('i18n:menu', (labels) => buildMenu(labels));
+}
+
+/* ---------------- 应用菜单 ---------------- */
+let menuLabels = null;
+function buildMenu(labels) {
+  if (labels) menuLabels = labels;
+  const L = menuLabels || {};
+  const t = (k, d) => (L[k] || d);
+  const isMacApp = isMac;
+  const template = [
+    ...(isMacApp ? [{
+      label: 'Folio',
+      submenu: [
+        { role: 'about', label: t('menu.about', '关于 Folio') },
+        { type: 'separator' },
+        { label: t('menu.settings', '设置…'), accelerator: 'Cmd+,', click: () => sendToRenderer('menu:action', 'settings') },
+        { type: 'separator' },
+        { role: 'services', label: t('menu.services', '服务') },
+        { type: 'separator' },
+        { role: 'hide', label: t('menu.hide', '隐藏 Folio') },
+        { role: 'hideOthers', label: t('menu.hideOthers', '隐藏其他') },
+        { role: 'unhide', label: t('menu.unhide', '显示全部') },
+        { type: 'separator' },
+        { role: 'quit', label: t('menu.quit', '退出 Folio') },
+      ],
+    }] : []),
+    {
+      label: t('menu.file', '文件'),
+      submenu: [
+        { label: t('menu.importBook', '导入图书…'), accelerator: 'CmdOrCtrl+O', click: () => sendToRenderer('menu:action', 'import-book') },
+        { label: t('menu.importText', '导入文本…'), accelerator: 'CmdOrCtrl+Shift+O', click: () => sendToRenderer('menu:action', 'import-text') },
+        { label: t('menu.importAudio', '导入语音…'), click: () => sendToRenderer('menu:action', 'import-audio') },
+        { type: 'separator' },
+        { label: t('menu.importSource', '导入书源…'), accelerator: 'CmdOrCtrl+Shift+S', click: () => sendToRenderer('menu:action', 'import-source') },
+        { type: 'separator' },
+        ...(isMacApp ? [] : [{ label: t('menu.settings', '设置…'), accelerator: 'Ctrl+,', click: () => sendToRenderer('menu:action', 'settings') }, { type: 'separator' }]),
+        { role: 'close', label: t('menu.close', '关闭窗口') },
+        ...(isMacApp ? [] : [{ role: 'quit', label: t('menu.quit', '退出') }]),
+      ],
+    },
+    {
+      label: t('menu.edit', '编辑'),
+      submenu: [
+        { role: 'undo', label: t('menu.undo', '撤销') },
+        { role: 'redo', label: t('menu.redo', '重做') },
+        { type: 'separator' },
+        { role: 'cut', label: t('menu.cut', '剪切') },
+        { role: 'copy', label: t('menu.copy', '拷贝') },
+        { role: 'paste', label: t('menu.paste', '粘贴') },
+        { role: 'selectAll', label: t('menu.selectAll', '全选') },
+      ],
+    },
+    {
+      label: t('menu.view', '显示'),
+      submenu: [
+        { label: t('menu.lib', '书架'), accelerator: 'CmdOrCtrl+1', click: () => sendToRenderer('menu:action', 'goto-library') },
+        { label: t('menu.sources', '书源'), accelerator: 'CmdOrCtrl+2', click: () => sendToRenderer('menu:action', 'goto-sources') },
+        { type: 'separator' },
+        { role: 'reload', label: t('menu.reload', '重新载入') },
+        { role: 'toggleDevTools', label: t('menu.devtools', '开发者工具') },
+        { type: 'separator' },
+        { role: 'resetZoom', label: t('menu.resetZoom', '实际大小') },
+        { role: 'zoomIn', label: t('menu.zoomIn', '放大') },
+        { role: 'zoomOut', label: t('menu.zoomOut', '缩小') },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: t('menu.fullscreen', '进入全屏幕') },
+      ],
+    },
+    {
+      label: t('menu.window', '窗口'),
+      submenu: [
+        { role: 'minimize', label: t('menu.minimize', '最小化') },
+        { role: 'zoom', label: t('menu.zoom', '缩放') },
+        ...(isMacApp ? [{ type: 'separator' }, { role: 'front', label: t('menu.front', '前置全部窗口') }] : []),
+      ],
+    },
+  ];
+  const m = Menu.buildFromTemplate(template);
+  Menu.setApplicationMenu(m);
+  return true;
+}
+buildMenu(null);
+
+/* ---------------- 生命周期 ---------------- */
+const appRoot = path.join(app.getPath('userData'), 'library');
+
+/* 自动化验证入口（仅在设置对应环境变量时启用，正常启动完全不受影响）
+   FOLIO_SMOKE=1   运行 .devtools/smoke.js 的功能断言，退出码非 0 表示有用例失败
+   FOLIO_RENDER=1  运行 .devtools/render.js 生成界面截图，输出到 .devtools/shots */
+app.whenReady().then(() => {
+  store.init(appRoot);
+  registerProtocol();
+  registerIpc();
+  const w = createWindow();
+
+  if (process.env.FOLIO_RENDER === '1') {
+    w.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        try { await require('./.devtools/render.js').run(w); } catch (e) { console.error('RENDER FATAL', e); }
+        app.exit(0);
+      }, 600);
+    });
+  }
+
+  if (process.env.FOLIO_SMOKE === '1') {
+    w.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        try {
+          const failures = await require('./.devtools/smoke.js').run(w);
+          app.exit(failures ? 1 : 0);
+        } catch (e) {
+          console.error('SMOKE FATAL', e);
+          app.exit(2);
+        }
+      }, 500);
+    });
+  }
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (!isMac) app.quit();
+});
+
+app.on('web-contents-created', (_e, contents) => {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+});
+
+process.on('uncaughtException', (e) => {
+  console.error('[folio] uncaught:', e);
+});

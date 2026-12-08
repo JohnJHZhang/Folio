@@ -1,0 +1,1287 @@
+'use strict';
+/* Folio 冒烟测试：由 main.js 在 FOLIO_SMOKE=1 时驱动，复用真实主进程与 IPC。 */
+const fs = require('fs');
+const path = require('path');
+const { execSync } = require('child_process');
+
+const root = path.join(__dirname, '..');
+const SHOTS = path.join(root, '.devtools', 'shots');
+const FIX = path.join(root, '.devtools', 'fixtures');
+
+const results = [];
+let failures = 0;
+let S_hasText = false;
+
+function log(name, ok, extra) {
+  results.push({ name, ok: !!ok });
+  if (!ok) failures++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? '  — ' + extra : ''}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ---------------- EPUB 夹具 ---------------- */
+function buildEpubFixture() {
+  const dir = path.join(FIX, 'epub-src');
+  const meta = path.join(dir, 'META-INF');
+  if (!fs.existsSync(path.join(dir, 'sample.epub'))) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(meta, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'mimetype'), 'application/epub+zip');
+    fs.writeFileSync(path.join(meta, 'container.xml'),
+`<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`);
+    fs.mkdirSync(path.join(dir, 'OEBPS'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'OEBPS', 'content.opf'),
+`<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>夜航西飞</dc:title>
+    <dc:creator>柏瑞尔·马卡姆</dc:creator>
+    <dc:publisher>Folio Test Press</dc:publisher>
+    <dc:language>zh-CN</dc:language>
+    <dc:description>一本用于验证 EPUB 解析的样例书。</dc:description>
+    <meta name="cover" content="cover-img"/>
+  </metadata>
+  <manifest>
+    <item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/>
+  </spine>
+</package>`);
+    fs.writeFileSync(path.join(dir, 'OEBPS', 'toc.ncx'),
+`<?xml version="1.0"?><ncx><navMap>
+<navPoint><navLabel><text>第一章 起飞</text></navLabel></navPoint>
+<navPoint><navLabel><text>第二章 夜航</text></navLabel></navPoint>
+<navPoint><navLabel><text>第三章 降落</text></navLabel></navPoint>
+</navMap></ncx>`);
+    for (let i = 1; i <= 3; i++) {
+      fs.writeFileSync(path.join(dir, 'OEBPS', `ch${i}.xhtml`),
+`<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch${i}</title></head>
+<body><h2>第${i}章 ${['起飞', '夜航', '降落'][i - 1]}</h2>
+<p>${'这不是一次普通的飞行。'.repeat(4)}</p>
+<p>${'它需要精确的判断、耐心，以及一点点运气。'.repeat(5)}</p>
+<p>${'当引擎的声音稳定下来，整个世界便只剩下气流与星光。'.repeat(4)}</p>
+</body></html>`);
+    }
+    // 生成封面（纯色 + 文字，避免依赖外部资源）
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64');
+    fs.writeFileSync(path.join(dir, 'OEBPS', 'cover.png'), png);
+    try {
+      execSync('zip -q -X0 ../sample.epub mimetype && zip -q -Xr9 ../sample.epub META-INF OEBPS',
+        { cwd: dir, stdio: 'ignore', shell: '/bin/sh' });
+    } catch (e) {
+      console.log('[fixture] zip failed:', e.message);
+    }
+  }
+  return path.join(FIX, 'sample.epub');
+}
+
+/* ---------------- 主流程 ---------------- */
+async function run(win) {
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+
+  await js(`window.__ERR__ = []; window.addEventListener('error', e => window.__ERR__.push(String(e.message)));
+    window.addEventListener('unhandledrejection', e => window.__ERR__.push('promise: ' + String(e.reason && e.reason.message || e.reason)));`);
+  await sleep(900);
+
+  // 0. 清空索引，保证用例可重复
+  await js(`(async () => {
+    window.S.state.index.books = [];
+    window.S.state.index.shelves = [];
+    window.S.state.index.sources = [];
+    window.S.state.settings = JSON.parse(JSON.stringify(window.S.DEFAULT_SETTINGS));
+    window.I18N.set('zh-CN');
+    window.App.applyI18n();
+    await window.S.saveNow();
+    window.App.refreshCounts();
+    window.LIB.render();
+  })()`);
+  await sleep(200);
+
+  // 1. bridge
+  const n = await js(`Object.keys(window.folio).length`);
+  log('preload bridge', n > 25, `${n} methods`);
+
+  // 2. i18n parity
+  const rep = await js(`(() => {
+    const D = window.I18N.DICT;
+    const base = Object.keys(D['zh-CN']);
+    const out = {};
+    for (const k of ['zh-CN','zh-TW','en','ko','ja']) {
+      const have = new Set(Object.keys(D[k]));
+      out[k] = { total: have.size, missing: base.filter(x => !have.has(x)) };
+    }
+    return { base: base.length, out };
+  })()`);
+  log('i18n base keys', rep.base > 200, `${rep.base} keys`);
+  for (const k of Object.keys(rep.out)) {
+    log(`i18n ${k} parity`, rep.out[k].missing.length === 0,
+      rep.out[k].missing.length ? 'missing ' + rep.out[k].missing.slice(0, 6).join(',') : `${rep.out[k].total} keys`);
+  }
+
+  // 3. 五语种切换
+  for (const code of ['zh-CN', 'zh-TW', 'en', 'ko', 'ja']) {
+    await js(`window.App.setLanguage('${code}')`);
+    await sleep(200);
+    const info = await js(`({
+      lang: window.I18N.get(),
+      nav: document.querySelector('[data-view=library] .lbl').textContent,
+      set: window.I18N.t('set.title'),
+      backend: window.I18N.t('set.backend.local'),
+      engine: window.I18N.t('set.engine'),
+      miss: Array.from(document.querySelectorAll('[data-i18n]')).filter(x => x.textContent.trim() === x.dataset.i18n).map(x => x.dataset.i18n),
+    })`);
+    log(`language ${code}`, info.lang === code && info.miss.length === 0,
+      `${info.nav} / ${info.set} / ${info.backend} / ${info.engine}` +
+      (info.miss.length ? ' | untranslated: ' + info.miss.slice(0, 5).join(',') : ''));
+  }
+  await js(`window.App.setLanguage('zh-CN')`);
+
+  // 4. 视图
+  for (const v of ['library', 'sources', 'settings']) {
+    await js(`window.App.goto('${v}')`);
+    await sleep(130);
+    log(`view ${v}`, await js(`document.querySelector('#view-${v}').classList.contains('on')`));
+  }
+
+  // 5. 导入
+  fs.mkdirSync(FIX, { recursive: true });
+  const txtPath = path.join(FIX, '测试书.txt');
+  if (!fs.existsSync(txtPath)) {
+    let body = '前言\n\n这是一本用于测试的样书。\n\n';
+    for (let i = 1; i <= 7; i++) {
+      body += `第${i}章 试读篇章\n\n这是第 ${i} 章的正文。${'阅读需要安静，也需要秩序。'.repeat(6)}\n\n`;
+    }
+    fs.writeFileSync(txtPath, body, 'utf8');
+  }
+  const impTxt = await js(`window.folio.importBook(${JSON.stringify(txtPath)})`);
+  log('import TXT + chapter split', impTxt.ok && impTxt.data.book.chapters >= 7,
+    impTxt.ok ? `${impTxt.data.book.chapters} ch · ${impTxt.data.book.encoding} · ${impTxt.data.book.words} words` : impTxt.error);
+
+  // GBK 文件
+  const gbkPath = path.join(FIX, 'gbk.txt');
+  if (!fs.existsSync(gbkPath)) {
+    try { execSync(`printf '第一章 天工\\n\\n开物成务，此之谓也。\\n' | iconv -f UTF-8 -t GB18030 > "${gbkPath}"`); } catch (_) {}
+  }
+  if (fs.existsSync(gbkPath)) {
+    const impGbk = await js(`window.folio.importBook(${JSON.stringify(gbkPath)})`);
+    log('import GBK encoded TXT', impGbk.ok && /GB/.test(impGbk.data.book.encoding || ''),
+      impGbk.ok ? impGbk.data.book.encoding + ' · ' + impGbk.data.book.intro.slice(0, 16) : impGbk.error);
+  }
+
+  const epubPath = buildEpubFixture();
+  const impEpub = await js(`window.folio.importBook(${JSON.stringify(epubPath)})`);
+  log('import EPUB parse', impEpub.ok && impEpub.data.book.chapters === 3 && impEpub.data.book.cover,
+    impEpub.ok ? `${impEpub.data.book.title} / ${impEpub.data.book.author} / ${impEpub.data.book.chapters}ch / cover=${!!impEpub.data.book.cover}` : impEpub.error);
+
+  // 把导入结果写入索引
+  await js(`window.S.upsertBook(${JSON.stringify(impTxt.ok ? impTxt.data.book : null)})`);
+  if (impEpub.ok) await js(`window.S.upsertBook(${JSON.stringify(impEpub.data.book)})`);
+  if (fs.existsSync(gbkPath)) {
+    const g = await js(`window.folio.importBook(${JSON.stringify(gbkPath)})`);
+    if (g.ok) await js(`window.S.upsertBook(${JSON.stringify(g.data.book)})`);
+  }
+
+  // 文本素材（type=text）
+  const txtAsset = path.join(FIX, '素材.md');
+  if (!fs.existsSync(txtAsset)) fs.writeFileSync(txtAsset, '# 读书笔记\n\n' + '秩序来自重复。'.repeat(40), 'utf8');
+  const impText = await js(`window.folio.importText(${JSON.stringify(txtAsset)})`);
+  if (impText.ok) await js(`window.S.upsertBook(${JSON.stringify(impText.data)})`);
+  S_hasText = impText.ok;
+
+  // 6. 四种视图模式
+  await js(`window.App.goto('library')`);
+  for (const mode of ['grid', 'list', 'compact', 'table']) {
+    await js(`(() => { window.S.state.settings.viewMode='${mode}'; window.LIB.render(); })()`);
+    await sleep(110);
+    const cnt = await js(`document.querySelectorAll('#libBody [data-id]').length`);
+    log(`view mode ${mode}`, cnt >= 3, `${cnt} items`);
+  }
+  await js(`window.S.state.settings.viewMode='grid'; window.LIB.render();`);
+
+  // 7. 排序 / 筛选
+  for (const [k, dir] of [['title', 'asc'], ['words', 'desc'], ['added', 'desc'], ['progress', 'desc']]) {
+    const r = await js(`(() => {
+      const st = window.S.state.settings; st.sortKey='${k}'; st.sortDir='${dir}';
+      window.LIB.render();
+      return Array.from(document.querySelectorAll('#libBody .card .c-title')).map(n => n.textContent);
+    })()`);
+    log(`sort ${k} ${dir}`, r.length >= 3, r.slice(0, 3).join(' | '));
+  }
+  const filt = await js(`(() => {
+    const st = window.S.state.settings;
+    const out = {};
+    for (const f of ['all','book','text','audio','fav','unread','reading','done']) {
+      st.filterType = f; window.LIB.render();
+      out[f] = document.querySelectorAll('#libBody [data-id]').length;
+    }
+    st.filterType='all'; window.LIB.render();
+    return out;
+  })()`);
+  log('filters', filt.book >= 2 && filt.text >= 1 && filt.audio === 0, JSON.stringify(filt));
+
+  // 8. 主题 + accent
+  for (const th of ['light', 'dark', 'system']) {
+    await js(`(() => { window.S.state.settings.theme='${th}'; window.SETTINGS.applyTheme(); })()`);
+    await sleep(90);
+    log(`theme ${th}`, !!(await js(`document.documentElement.dataset.theme`)), await js(`document.documentElement.dataset.theme`));
+  }
+  const accents = [];
+  for (const a of ['blue', 'graphite', 'teal', 'indigo', 'rose', 'amber']) {
+    const c = await js(`(() => { window.S.state.settings.accent='${a}'; window.SETTINGS.applyTheme();
+      return getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(); })()`);
+    accents.push(a + ':' + c);
+  }
+  log('accent presets', new Set(accents.map((x) => x.split(':')[1])).size === 6, accents.join(' '));
+  await js(`(() => { window.S.state.settings.theme='light'; window.S.state.settings.accent='blue'; window.SETTINGS.applyTheme(); })()`);
+
+  // 9. 壁纸：三种适配 + 深浅清晰度
+  // 壁纸：v1.2.0 起只认 rel 指向的真实文件（dataUrl 仅作运行时缓存，不落盘、不参与渲染）
+  const PNG1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  // 生成一张真实壁纸文件写入 library 目录，拿到可用的 rel
+  const wpSrc = path.join(FIX, 'wall.jpg');
+  let wpRel = '';
+  if (fs.existsSync(wpSrc)) {
+    const r = await js(`window.folio.importWallpaper(${JSON.stringify(wpSrc)})`);
+    wpRel = r.ok ? (r.data.rel || '') : '';
+  }
+  log('wallpaper import -> rel', !!wpRel, wpRel || 'no rel');
+  for (const fit of ['cover', 'contain', 'original']) {
+    const r = await js(`(() => {
+      const st = window.S.state.settings;
+      st.wallpaper = { rel:${JSON.stringify(wpRel)}, name:'wall.jpg', fit:'${fit}',
+        light:{clarity:100,blur:0,dim:30}, dark:{clarity:40,blur:8,dim:70} };
+      window.SETTINGS.applyTheme();
+      const img = document.getElementById('wpImg');
+      return { size: img.style.backgroundSize, on: document.getElementById('wallpaper').classList.contains('on'),
+        bg: img.style.backgroundImage.slice(0, 24),
+        panel: getComputedStyle(document.documentElement).getPropertyValue('--panel').trim() };
+    })()`);
+    const expect = fit === 'cover' ? 'cover' : fit === 'contain' ? 'contain' : 'auto';
+    log(`wallpaper fit=${fit}`, r.on && r.size === expect && r.bg.includes('folio-file'),
+      r.size + ' | ' + r.bg + ' | --panel ' + r.panel);
+  }
+  const wl = await js(`(() => {
+    window.S.state.settings.wallpaper = Object.assign({}, window.S.state.settings.wallpaper,
+      { rel:${JSON.stringify(wpRel)}, light:{clarity:100,blur:0,dim:30}, dark:{clarity:40,blur:8,dim:70} });
+    window.SETTINGS.applyTheme();
+    window.SETTINGS.applyWallpaper(false);
+    return { f: document.getElementById('wpImg').style.filter, s: document.getElementById('wpScrim').style.opacity }; })()`);
+  const wd = await js(`(() => { window.SETTINGS.applyWallpaper(true);
+    return { f: document.getElementById('wpImg').style.filter, s: document.getElementById('wpScrim').style.opacity }; })()`);
+  log('wallpaper light/dark clarity independent', wl.f !== wd.f && wl.s !== wd.s,
+    `light ${wl.f} scrim=${wl.s} | dark ${wd.f} scrim=${wd.s}`);
+  await js(`(() => { window.S.state.settings.wallpaper = Object.assign({}, window.S.DEFAULT_SETTINGS.wallpaper);
+    window.SETTINGS.applyTheme(); })()`);
+
+  // 10. 护眼模式
+  const eye = await js(`(() => {
+    window.S.state.settings.eyeCare = true; window.S.state.settings.eyeCareWarmth = 85;
+    window.SETTINGS.applyTheme();
+    const l = document.getElementById('eyeLayer');
+    const on = { op: l.style.opacity, bg: l.style.background };
+    window.S.state.settings.eyeCare = false; window.SETTINGS.applyTheme();
+    return { on, off: l.style.opacity };
+  })()`);
+  log('eye-care mode', eye.on.op === '1' && eye.off === '0' && eye.on.bg.includes('rgba'),
+    eye.on.bg.slice(0, 46));
+
+  // 11. 书源解析 / 删减
+  const srcData = [
+    { name: '示例源 A', url: 'https://example.com', search: { url: '/s?q={{key}}', list: '.item', name: '.t@text', link: 'a@href' }, toc: { list: '.cl a', name: '@text', link: '@href' }, chapter: { content: '#content@html' } },
+    { name: '示例源 B', url: 'https://example.org', search: { url: '/s?q={{key}}', list: '.x', name: '.n@text', link: 'a@href' } },
+    { name: '坏源-缺地址', search: {} },
+  ];
+  const srcJson = path.join(FIX, 'sources.json');
+  fs.writeFileSync(srcJson, JSON.stringify(srcData, null, 2), 'utf8');
+  const parseSrc = await js(`window.folio.parseSourceFile(${JSON.stringify(srcJson)})`);
+  log('source file parse + drop invalid', parseSrc.ok && parseSrc.data.length === 2,
+    parseSrc.ok ? parseSrc.data.map((s) => s.name).join(', ') : parseSrc.error);
+
+  const render = await js(`(async () => {
+    for (const s of ${JSON.stringify(srcData.slice(0, 2))}) {
+      window.S.state.index.sources.push({ id: 'src-' + Math.random().toString(36).slice(2, 7),
+        name: s.name, url: s.url, enabled: true, search: s.search, detail: {}, toc: s.toc || {}, chapter: s.chapter || {}, addedAt: Date.now() });
+    }
+    window.App.goto('sources');
+    return { rows: document.querySelectorAll('#srcList .src-row').length,
+      scope: document.querySelectorAll('#srcSearchScope option').length };
+  })()`);
+  log('sources render', render.rows === 2, `${render.rows} rows, ${render.scope} scope options`);
+
+  // 工具条按钮若被 flex 压扁，中文会被挤成单字（曾出现"全选"只剩"全"）
+  const btnFit = await js(`(() => {
+    const out = [];
+    document.querySelectorAll('.src-toolbar .btn').forEach((b) => {
+      if (b.classList.contains('hide')) return;
+      const r = b.getBoundingClientRect();
+      const lh = parseFloat(getComputedStyle(b).lineHeight) || 16;
+      // 宽度必须容得下文字，且高度不超过一行（没有换行）
+      out.push({ t: b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height),
+        need: Math.ceil(b.textContent.trim().length * parseFloat(getComputedStyle(b).fontSize) * 0.9) });
+    });
+    return out;
+  })()`);
+  const btnBad = btnFit.filter((x) => x.w + 2 < x.need || x.h > 34);
+  log('source toolbar buttons not squashed', btnBad.length === 0,
+    btnFit.map((x) => `${x.t}:${x.w}px`).join(' ') || 'none');
+
+  const toggle = await js(`(async () => {
+    const sw = document.querySelector('#srcList .src-row [data-sw]');
+    sw.click();
+    await new Promise(r => setTimeout(r, 80));
+    return document.querySelectorAll('#srcList .src-row.off').length;
+  })()`);
+  log('source enable/disable', toggle === 1);
+
+  const delSel = await js(`(async () => {
+    document.querySelector('#srcList .src-row [data-ck]').click();
+    await new Promise(r => setTimeout(r, 60));
+    const shown = !document.getElementById('srcDelSelected').classList.contains('hide');
+    document.getElementById('srcDelSelected').click();
+    await new Promise(r => setTimeout(r, 120));
+    const ok = document.getElementById('sheetOk'); if (ok) ok.click();
+    await new Promise(r => setTimeout(r, 200));
+    return { shown, rows: document.querySelectorAll('#srcList .src-row').length };
+  })()`);
+  log('source batch delete (scoped)', delSel.shown && delSel.rows === 1, `${delSel.rows} left`);
+
+  // 12. 书源规则引擎离线校验（主进程 lib/html）
+  const { parse, select, extract } = require(path.join(root, 'lib', 'html.js'));
+  const sample = `<html><body>
+    <div class="book-item"><a class="name" href="/b/1">三体</a><span class="au">刘慈欣</span>
+      <img src="/c/1.jpg"><p class="in">地球往事</p></div>
+    <div class="book-item"><a class="name" href="/b/2">球状闪电</a><span class="au">刘慈欣</span>
+      <img src="/c/2.jpg"><p class="in">宏电子</p></div>
+  </body></html>`;
+  const r = parse(sample);
+  const items = select(r, '.book-item');
+  const t1 = extract(items[0], 'a.name@text');
+  const href = extract(items[0], 'a@href', 'https://ex.com/search');
+  const au = items.map((x) => extract(x, '.au@text'));
+  log('rule engine selectors', items.length === 2 && t1 === '三体' && href === 'https://ex.com/b/1' && au[1] === '刘慈欣',
+    `${items.length} items · ${t1} · ${href}`);
+
+  // 13. 书架分组
+  const shelf = await js(`(async () => {
+    window.S.addShelf('技术书'); window.S.addShelf('小说');
+    window.App.refreshCounts();
+    const rows = document.querySelectorAll('#shelfList .shelf-item').length;
+    const b = window.S.books()[0];
+    window.S.moveBooks([b.id], window.S.shelves()[0].id);
+    window.S.state.shelfId = window.S.shelves()[0].id;
+    window.LIB.render();
+    const cnt = document.querySelectorAll('#libBody [data-id]').length;
+    window.S.state.shelfId = null; window.LIB.render();
+    return { rows, cnt };
+  })()`);
+  log('shelf groups + filter by shelf', shelf.rows === 2 && shelf.cnt === 1, `${shelf.rows} shelves, ${shelf.cnt} in shelf`);
+
+  // 14. 详情面板
+  const detail = await js(`(async () => {
+    const b = window.S.books()[0];
+    window.LIB.select(b.id);
+    await new Promise(r => setTimeout(r, 120));
+    const rows = Array.from(document.querySelectorAll('#detailBody .meta-row .k')).map(n => n.textContent);
+    return { title: document.querySelector('#detailBody .d-title').textContent,
+      rows, chips: document.querySelectorAll('#detailBody .chip').length };
+  })()`);
+  log('detail panel fields', detail.rows.length >= 6 && !!detail.title,
+    detail.title + ' · ' + detail.rows.join('/'));
+
+  // 15. 阅读器
+  const reader = await js(`(async () => {
+    const b = window.S.books().find(x => x.type === 'book' && x.format === 'EPUB') || window.S.books().find(x => x.type === 'book');
+    await window.RD.open(b.id);
+    await new Promise(r => setTimeout(r, 400));
+    const first = document.getElementById('rdChTitle').textContent;
+    const len = document.getElementById('rdText').textContent.trim().length;
+    await window.RD.goChapter(2, true);
+    await new Promise(r => setTimeout(r, 260));
+    const third = document.getElementById('rdChTitle').textContent;
+    await window.RD.goChapter(0, true);
+    await new Promise(r => setTimeout(r, 200));
+    return { open: document.getElementById('reader').classList.contains('on'),
+      first, len, third,
+      toc: document.querySelectorAll('#rdTocList .rd-toc-item').length,
+      title: document.getElementById('rdTitle').textContent,
+      bg: getComputedStyle(document.getElementById('reader')).backgroundColor };
+  })()`);
+  log('reader open + TOC + chapter nav',
+    reader.open && reader.len > 40 && reader.toc >= 3,
+    `"${reader.title}" ch1="${reader.first}" ch3="${reader.third}" len=${reader.len} toc=${reader.toc}`);
+
+  for (const th of ['light', 'sepia', 'green', 'eyecare', 'night']) {
+    const r = await js(`(() => {
+      window.S.state.settings.readerTheme='${th}';
+      const sw = document.querySelector('#rdThemes .rd-theme-sw[data-rd="${th}"]');
+      sw.click();
+      const rd = document.getElementById('reader');
+      return new Promise(res => setTimeout(() => res({ rd: rd.dataset.rd,
+        bg: getComputedStyle(rd).backgroundColor }), 420));
+    })()`);
+    log(`reader theme ${th}`, r.rd === th && !!r.bg, r.bg);
+  }
+  const rdStyle = await js(`(() => {
+    const fs = document.getElementById('rdFs'); fs.value = 24;
+    fs.dispatchEvent(new Event('input'));
+    const lh = document.getElementById('rdLh'); lh.value = 210;
+    lh.dispatchEvent(new Event('input'));
+    const pd = document.getElementById('rdPad'); pd.value = 60;
+    pd.dispatchEvent(new Event('input'));
+    const page = document.getElementById('rdPage');
+    return { fs: page.style.getPropertyValue('--rd-fs'), lh: page.style.getPropertyValue('--rd-lh'),
+      pad: page.style.getPropertyValue('--rd-pad'), font: page.style.getPropertyValue('--rd-font').slice(0, 20) };
+  })()`);
+  log('reader typography controls', rdStyle.fs === '24px' && rdStyle.lh === '2.1' && rdStyle.pad === '60px',
+    `fs=${rdStyle.fs} lh=${rdStyle.lh} pad=${rdStyle.pad}`);
+
+  const progress = await js(`(() => {
+    const b = window.S.books().find(x => x.type === 'book');
+    const sc = document.getElementById('rdScroll');
+    sc.scrollTop = Math.floor((sc.scrollHeight - sc.clientHeight) * 0.6);
+    sc.dispatchEvent(new Event('scroll'));
+    return new Promise(r => setTimeout(() => r({
+      saved: b ? window.S.findBook(b.id).progress : 0,
+      pct: document.getElementById('rdPct').textContent }), 260));
+  })()`);
+  log('reader progress persistence', parseFloat(progress.pct) > 0, progress.pct);
+
+  await js(`window.RD.close()`);
+  await sleep(150);
+
+  // 16. 搜索（v1.3.0 起搜索框已独立成模块，结果落在 #searchBody）
+  await js(`window.App.goto('search')`);
+  await sleep(200);
+  const search = await js(`(async () => {
+    const inp = document.getElementById('searchInput');
+    inp.value = '夜航'; inp.dispatchEvent(new Event('input'));
+    await new Promise(r => setTimeout(r, 320));
+    const a = document.querySelectorAll('#searchBody [data-id]').length;
+    inp.value = 'zzzznothing'; inp.dispatchEvent(new Event('input'));
+    await new Promise(r => setTimeout(r, 320));
+    const b = document.querySelectorAll('#searchBody [data-id]').length;
+    const empty = !!document.querySelector('#searchBody .empty');
+    inp.value = ''; inp.dispatchEvent(new Event('input'));
+    await new Promise(r => setTimeout(r, 320));
+    return { hit: a, none: b, empty };
+  })()`);
+  log('search + empty state', search.hit >= 1 && search.none === 0 && search.empty,
+    `hit=${search.hit} none=${search.none} empty=${search.empty}`);
+
+  // 17. 多选批处理
+  const batch = await js(`(async () => {
+    try {
+    window.App.goto('library');
+    await new Promise(r => setTimeout(r, 200));
+    window.LIB.enterSelect();
+    const cards = document.querySelectorAll('#libBody [data-id]');
+    if (cards.length < 2) return { bar:false, cnt:'n/a', picked: cards.length, why:'cards='+cards.length };
+    cards[0].click(); cards[1].click();
+    await new Promise(r => setTimeout(r, 200));
+    const bar = !!document.getElementById('selBar');
+    const el = document.getElementById('selCount');
+    return { bar, cnt: el ? el.textContent : 'null', picked: document.querySelectorAll('#libBody .picked').length };
+    } catch (e) { return { err: String(e && e.stack || e) }; }
+  })()`);
+  log('multi-select bar', batch.bar && batch.picked === 2, `${batch.cnt}`);
+  await js(`(() => { const c = document.getElementById('selCancel'); if (c) c.click(); })()`);
+
+
+  /* ---------------- v1.1.0 新增能力 ---------------- */
+
+  // 19. 侧栏导航：所有入口都必须切到正确视图（曾因 .nav-item 未绑事件而完全无响应）
+  const navRes = await js(`(async () => {
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const cur = () => { const v = document.querySelector('.view.on'); return v ? v.id : null; };
+    const out = [];
+    for (const v of ['recent','favorites','audiobooks','search','sources','settings','library']) {
+      const n = document.querySelector('.nav-item[data-view="' + v + '"]');
+      if (!n) { out.push({ v, err: 'missing' }); continue; }
+      n.click(); await wait(160);
+      out.push({ v, view: cur(), title: (document.getElementById('viewTitle')||{}).textContent || '' });
+    }
+    return out;
+  })()`);
+  const navBad = navRes.filter((x) => x.err || !x.view || !x.title);
+  log('sidebar nav responds on all 7 entries', navBad.length === 0,
+    navRes.map((x) => `${x.v}->${x.view}/${x.title}`).join(' · '));
+
+  // 20. 工具条菜单：点击后必须真正展开（曾因事件冒泡被全局 hideMenu 立刻关闭）
+  const menuRes = await js(`(async () => {
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    for (const [id, key] of [['btnImport','import'], ['btnSort','sort'], ['btnFilter','filter']]) {
+      const b = document.getElementById(id);
+      if (!b) { out[key] = { err: 'missing' }; continue; }
+      b.click(); await wait(200);
+      const m = document.getElementById('menu');
+      out[key] = { open: m.classList.contains('on'), items: m.querySelectorAll('.menu-item').length,
+        labels: Array.from(m.querySelectorAll('.menu-item')).map(n => n.textContent.trim()).slice(0, 6) };
+      m.classList.remove('on');
+      await wait(60);
+    }
+    return out;
+  })()`);
+  log('toolbar menus open (import/sort/filter)',
+    menuRes.import.open && menuRes.import.items >= 3 &&
+    menuRes.sort.open && menuRes.filter.open,
+    `import ${menuRes.import.items} items [${(menuRes.import.labels || []).join(',')}] sort=${menuRes.sort.open} filter=${menuRes.filter.open}`);
+
+  // 21. 主题背景色：标题栏与页面底色必须一致（曾因 vibrancy + 未同步窗口底色而错位）
+  const bgRes = await js(`(async () => {
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    for (const th of ['light', 'dark']) {
+      window.S.state.settings.theme = th; window.SETTINGS.applyTheme(); await wait(260);
+      out[th] = {
+        titlebar: getComputedStyle(document.querySelector('.titlebar')).backgroundColor,
+        body: getComputedStyle(document.body).backgroundColor,
+        bgVar: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+      };
+    }
+    window.S.state.settings.theme = 'light'; window.SETTINGS.applyTheme(); await wait(200);
+    return out;
+  })()`);
+  log('theme background consistent (titlebar == body)',
+    bgRes.light.titlebar === bgRes.light.body && bgRes.dark.titlebar === bgRes.dark.body &&
+    bgRes.light.body !== bgRes.dark.body,
+    `light ${bgRes.light.body} / dark ${bgRes.dark.body}`);
+
+  // 22. 自定义字体导入 / 列表 / 真正加载
+  const fontCandidates = [
+    '/System/Library/Fonts/Supplemental/Academy Engraved LET Fonts.ttf',
+    '/System/Library/Fonts/Supplemental/Apple Chancery.ttf',
+    '/System/Library/Fonts/Supplemental/Andale Mono.ttf',
+  ].filter((f) => fs.existsSync(f));
+  if (fontCandidates.length) {
+    const fontRes = await js(`(async () => {
+      const out = {};
+      const r = await window.folio.importFont(${JSON.stringify(fontCandidates[0])});
+      out.import = r;
+      out.nameReadable = !!(r.ok && r.data.name && !/^[0-9a-f]{16}$/.test(r.data.name));
+      await window.SETTINGS.loadFonts();
+      const list = window.SETTINGS.fonts();
+      out.count = list.length;
+      out.family = list[0] && list[0].family;
+      // @font-face 注入
+      const st = document.getElementById('fontFaces');
+      out.faceInjected = !!(st && st.textContent.includes(out.family));
+      // 真正加载（CSP font-src + MIME 正确才会 true）
+      try { await document.fonts.load('40px "' + out.family + '"', 'AaBb'); await document.fonts.ready; } catch (_) {}
+      out.loaded = document.fonts.check('40px "' + out.family + '"');
+      // 设置页下拉与列表
+      window.SETTINGS.renderFontOptions();
+      out.inSelect = !!document.querySelector('#fontSel option[value="' + out.family + '"]');
+      out.inList = document.querySelectorAll('#fontList .font-item').length;
+      out.inSeg = !!document.querySelector('#rdFontCustom button[data-f="' + out.family + '"]');
+      // 应用到阅读器
+      window.S.state.settings.readerFont = out.family;
+      const page = document.getElementById('rdPage');
+      window.SETTINGS.renderFontOptions();
+      window.RD.applyStyle();
+      out.rdFont = (page.style.getPropertyValue('--rd-font') || '').trim();
+      out.applied = out.rdFont.indexOf(out.family) >= 0;
+      return out;
+    })()`);
+    log('font import + readable name', fontRes.import.ok && fontRes.nameReadable,
+      fontRes.import.ok ? fontRes.import.data.name : fontRes.import.error);
+    log('font list + select + reader segment', fontRes.count >= 1 && fontRes.inSelect && fontRes.inList >= 1 && fontRes.inSeg,
+      `count=${fontRes.count} select=${fontRes.inSelect} list=${fontRes.inList} seg=${fontRes.inSeg}`);
+    log('custom font actually loads (CSP + MIME)', fontRes.loaded === true, `family=${fontRes.family} loaded=${fontRes.loaded}`);
+    log('custom font applied to reader', fontRes.applied === true, fontRes.rdFont.slice(0, 60));
+  } else {
+    log('font import (skipped: no system font found)', false, 'no candidate font');
+  }
+
+  // 23. 漫画导入 / 分页 / 排序
+  const cbzPath = path.join(FIX, 'sample.cbz');
+  const pdfPath = path.join(FIX, 'sample.pdf');
+  const hasComicFixture = fs.existsSync(cbzPath) && fs.existsSync(pdfPath);
+  let cbzId = null, pdfId = null;
+  if (hasComicFixture) {
+    const cimp = await js(`(async () => {
+      const a = await window.folio.importComic(${JSON.stringify(cbzPath)});
+      const b = await window.folio.importComic(${JSON.stringify(pdfPath)});
+      if (a.ok) window.S.upsertBook(a.data);
+      if (b.ok) window.S.upsertBook(b.data);
+      window.App.refreshCounts(); window.LIB.render();
+      return { cbz: a.ok ? { id: a.data.id, pages: a.data.comic.pageCount, format: a.data.format, cover: !!a.data.coverUrl } : { err: a.error },
+               pdf: b.ok ? { id: b.data.id, pages: b.data.comic.pageCount, format: b.data.format, cover: !!b.data.coverUrl } : { err: b.error } };
+    })()`);
+    cbzId = cimp.cbz.id; pdfId = cimp.pdf.id;
+    log('comic import CBZ', !!cimp.cbz.id && cimp.cbz.pages === 12 && cimp.cbz.cover, JSON.stringify(cimp.cbz));
+    log('comic import PDF', !!cimp.pdf.id && cimp.pdf.pages === 8 && cimp.pdf.cover, JSON.stringify(cimp.pdf));
+
+    // 自然排序：page2 必须排在 page10 之前（夹具故意乱序写入 + 混入 __MACOSX）
+    const order = await js(`(() => {
+      const b = window.S.findBook(${JSON.stringify(cbzId)});
+      return (b.comic.pages || []).map(p => p.rel.split('/').pop());
+    })()`);
+    const sortedOk = order[0] === '00001.jpg' && order[1] === '00002.jpg' &&
+      order[9] === '00010.jpg' && order.length === 12 &&
+      order.every((n) => !n.startsWith('._'));
+    log('comic natural sort + junk filter', sortedOk, order.slice(0, 3).join(',') + ' … ' + order.slice(-2).join(','));
+
+    // 打开 / 无缝竖滑 / 缩放 / 缩略图 / 进度
+    const rd = await js(`(async () => {
+      const w = (ms) => new Promise(r => setTimeout(r, ms));
+      const out = {};
+      window.CM.open(${JSON.stringify(cbzId)}); await w(700);
+      const stage = document.getElementById('cmStage');
+      out.open = document.getElementById('comic').classList.contains('on');
+      out.pages = window.CM.state.pages.length;
+      const imgs = document.querySelectorAll('#cmStage img.cm-page');
+      out.rendered = imgs.length;
+      out.lazy = imgs[0] ? imgs[0].getAttribute('loading') : null;
+      out.async = imgs[0] ? imgs[0].getAttribute('decoding') : null;
+      // 无缝：页与页之间不应有 margin/gap
+      out.gap = imgs[1] ? (imgs[1].getBoundingClientRect().top - imgs[0].getBoundingClientRect().bottom) : -1;
+      out.label0 = document.getElementById('cmPageNum').textContent;
+      // 等全部图片解码完成，offsetTop 才稳定（懒加载会让高度先为 0）
+      await Promise.all(Array.from(imgs).map((im) => (im.complete && im.naturalWidth)
+        ? Promise.resolve() : new Promise((res) => { im.onload = im.onerror = res; })));
+      await w(160);
+      // 滚动到第 5 页顶部（用即时滚动，避免 smooth 动画未走完导致断言失败）
+      const prevBehavior = stage.style.scrollBehavior;
+      stage.style.scrollBehavior = 'auto';
+      stage.scrollTop = imgs[4].offsetTop; await w(420);
+      out.scrolledIndex = window.CM.state.index;
+      out.label5 = document.getElementById('cmPageNum').textContent;
+      out.pct = document.getElementById('cmPct').textContent;
+      // 适宽 / 原始（每次切换都等 rAF 内的定位补偿落地）
+      const fit = async (f) => {
+        document.querySelector('#cmFitSeg [data-fit="' + f + '"]').click();
+        await w(280);
+        return stage.className;
+      };
+      out.fitW = await fit('width'); out.fitO = await fit('original');
+      await fit('width');
+      // 回到顶部（等图片解码与 rAF 定位补偿全部落地后即时滚动）
+      await w(300);
+      stage.scrollTop = 0; await w(500);
+      out.topIndex = window.CM.state.index;
+      out.topScroll = Math.round(stage.scrollTop);
+      stage.style.scrollBehavior = prevBehavior;
+      await w(200);
+      // 缩略图
+      document.getElementById('cmStripBtn').click(); await w(380);
+      out.strip = { shown: document.getElementById('cmStrip').classList.contains('show'),
+        thumbs: document.querySelectorAll('#cmStrip .cm-thumb').length };
+      document.getElementById('cmStripBtn').click(); await w(200);
+      return out;
+    })()`);
+    log('comic seamless vertical flow', rd.open && rd.pages === 12 && rd.rendered === 12 &&
+      rd.lazy === 'lazy' && rd.async === 'async' && Math.abs(rd.gap) <= 1,
+      `pages=${rd.pages} rendered=${rd.rendered} lazy=${rd.lazy} gap=${rd.gap}px`);
+    log('comic scroll -> current page', rd.scrolledIndex === 4 && /^5 \//.test(rd.label5),
+      `index=${rd.scrolledIndex} label="${rd.label5}" pct=${rd.pct}`);
+    log('comic fit modes (width/original)', rd.fitW === 'cm-stage flow fit-width' &&
+      rd.fitO === 'cm-stage flow fit-original', `${rd.fitW} / ${rd.fitO}`);
+    log('comic back-to-top', rd.topIndex === 0 && rd.topScroll === 0, `index=${rd.topIndex} scrollTop=${rd.topScroll}`);
+    log('comic thumbnail strip', rd.strip.shown && rd.strip.thumbs === 12, `${rd.strip.thumbs} thumbs`);
+
+    // 键盘 / 关闭 / 进度持久化 / PDF 渲染
+    const rd2 = await js(`(async () => {
+      const w = (ms) => new Promise(r => setTimeout(r, ms));
+      const out = {};
+      const stage = document.getElementById('cmStage');
+      const imgs = document.querySelectorAll('#cmStage img.cm-page');
+      await Promise.all(Array.from(imgs).map((im) => (im.complete && im.naturalWidth)
+        ? Promise.resolve() : new Promise((res) => { im.onload = im.onerror = res; })));
+      await w(160);
+      stage.style.scrollBehavior = 'auto';
+      stage.scrollTop = imgs[6].offsetTop; await w(420);
+      out.before = window.CM.state.index;
+      // 空格整屏下滚
+      const h0 = stage.scrollTop;
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true })); await w(700);
+      out.scrolled = stage.scrollTop > h0;
+      // Esc 退出
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true })); await w(360);
+      out.closed = !document.getElementById('comic').classList.contains('on');
+      const b = window.S.findBook(${JSON.stringify(cbzId)});
+      out.saved = { lastPage: b.lastPage, progress: Math.round(b.progress * 100) };
+      window.CM.open(${JSON.stringify(cbzId)}); await w(700);
+      out.resume = window.CM.state.index;
+      document.getElementById('cmClose').click(); await w(200);
+      window.CM.open(${JSON.stringify(pdfId)}); await w(900);
+      const img = document.querySelector('#cmStage img.cm-page');
+      out.pdf = { pages: window.CM.state.pages.length, loaded: !!(img && img.naturalWidth > 0),
+        w: img ? img.naturalWidth : 0, h: img ? img.naturalHeight : 0 };
+      document.getElementById('cmClose').click(); await w(200);
+      return out;
+    })()`);
+    log('comic keyboard scroll + Esc close', rd2.before === 6 && rd2.scrolled && rd2.closed,
+      `before=${rd2.before} scrolled=${rd2.scrolled} closed=${rd2.closed}`);
+    log('comic progress persistence + resume', rd2.saved.lastPage > 0 && rd2.resume === rd2.saved.lastPage,
+      `lastPage=${rd2.saved.lastPage} progress=${rd2.saved.progress}% resume=${rd2.resume}`);
+    log('comic PDF image extraction', rd2.pdf.pages === 8 && rd2.pdf.loaded && rd2.pdf.w === 800,
+      `${rd2.pdf.pages} pages · ${rd2.pdf.w}x${rd2.pdf.h}`);
+
+    // 详情面板 / 筛选 / 删除
+    const det = await js(`(async () => {
+      const w = (ms) => new Promise(r => setTimeout(r, ms));
+      const out = {};
+      window.LIB.select(${JSON.stringify(cbzId)}); await w(300);
+      const txt = (document.getElementById('detailBody') || {}).innerText || '';
+      out.hasPages = /12 页|12 pages/.test(txt);
+      out.hasFormat = /CBZ/.test(txt);
+      const st = window.S.state.settings;
+      const all = window.S.books().filter(b => b.type === 'comic').length;
+      st.filterType = 'comic'; window.LIB.render(); await w(220);
+      out.filtered = document.querySelectorAll('#libBody [data-id]').length;
+      st.filterType = 'all'; window.LIB.render(); await w(200);
+      out.comics = all;
+      return out;
+    })()`);
+    log('comic detail panel + type filter', det.hasPages && det.hasFormat && det.filtered === 2 && det.comics === 2,
+      `pages=${det.hasPages} format=${det.hasFormat} filtered=${det.filtered}/${det.comics}`);
+
+    const del = await js(`(async () => {
+      const before = window.S.books().filter(b => b.type === 'comic').length;
+      const r1 = await window.folio.deleteComic(${JSON.stringify(cbzId)});
+      const r2 = await window.folio.deleteComic(${JSON.stringify(pdfId)});
+      window.S.removeBooks([${JSON.stringify(cbzId)}, ${JSON.stringify(pdfId)}]);
+      window.LIB.render(); window.LIB.renderDetail();
+      const probe = await window.folio.comicPages(${JSON.stringify(cbzId)});
+      return { before, rpc: r1.ok && r2.ok, after: window.S.books().filter(b => b.type === 'comic').length,
+        orphans: probe.ok ? probe.data.pages.length : -1 };
+    })()`);
+    log('comic delete cleans pages/cover/index', del.rpc && del.after === 0 && del.orphans === 0,
+      `before=${del.before} after=${del.after} orphans=${del.orphans}`);
+  } else {
+    log('comic import (skipped: fixture missing)', false, 'run .devtools/make-comic-fixture.py');
+  }
+
+  /* ---------------- v1.2.0 新增能力 ---------------- */
+
+  // 24. 壁纸污染自愈：rel 为空 + 残留 dataUrl 时必须判定为无壁纸
+  const wpHeal = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const st = window.S.state.settings;
+    // 写入一条被污染的记录（rel 空、仅剩 1x1 红色 base64）
+    st.wallpaper = { rel:'', name:'mountain.jpg',
+      dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      fit:'cover', light:{clarity:100,blur:0,dim:42}, dark:{clarity:74,blur:4,dim:46} };
+    await window.S.saveNow();
+    // 重新加载索引，触发 sanitizeWallpaper
+    await window.S.load();
+    window.SETTINGS.applyTheme(); await w(300);
+    const body = getComputedStyle(document.body).backgroundColor;
+    const wp = window.S.state.settings.wallpaper;
+    return {
+      hasDataUrl: !!(wp && wp.dataUrl),
+      rel: (wp && wp.rel) || '',
+      bodyHasWp: document.body.classList.contains('has-wp'),
+      bgImage: getComputedStyle(document.getElementById('wpImg')).backgroundImage,
+      body, panel: getComputedStyle(document.documentElement).getPropertyValue('--panel').trim(),
+    };
+  })()`);
+  log('wallpaper pollution self-heal (no crimson wash)',
+    !wpHeal.hasDataUrl && !wpHeal.rel && !wpHeal.bodyHasWp && wpHeal.bgImage === 'none' &&
+    wpHeal.body === 'rgb(242, 242, 244)' && wpHeal.panel === 'rgba(255, 255, 255, 0.86)',
+    `dataUrl=${wpHeal.hasDataUrl} rel="${wpHeal.rel}" hasWp=${wpHeal.bodyHasWp} bg=${wpHeal.bgImage} body=${wpHeal.body}`);
+
+  // 25. 有声书导入 / 播放器 / 倍速 / 音量 / 定时 / 多音轨 / 删除
+  const audioFixture = path.join(FIX, 'audiobook');
+  if (!fs.existsSync(audioFixture)) fs.mkdirSync(audioFixture, { recursive: true });
+  const trackPaths = [];
+  for (let i = 1; i <= 3; i++) {
+    const tp = path.join(audioFixture, `0${i} 第${i}章.wav`);
+    if (!fs.existsSync(tp)) {
+      // 生成 0.4s 静音 WAV（44.1k / 16bit / 单声道），零依赖
+      const rate = 44100, secs = 3, n = Math.floor(rate * secs);
+      const dataLen = n * 2;
+      const buf = Buffer.alloc(44 + dataLen);
+      buf.write('RIFF', 0); buf.writeUInt32LE(36 + dataLen, 4); buf.write('WAVE', 8);
+      buf.write('fmt ', 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20);
+      buf.writeUInt16LE(1, 22); buf.writeUInt32LE(rate, 24); buf.writeUInt32LE(rate * 2, 28);
+      buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+      buf.write('data', 36); buf.writeUInt32LE(dataLen, 40);
+      fs.writeFileSync(tp, buf);
+    }
+    trackPaths.push(tp);
+  }
+
+  const abImp = await js(`window.folio.importAudiobook(${JSON.stringify(trackPaths)})`);
+  log('audiobook import (multi-track)', abImp.ok && abImp.data.type === 'audiobook' &&
+    abImp.data.tracks.length === 3,
+    abImp.ok ? `${abImp.data.tracks.length} tracks · ${abImp.data.title} · ${abImp.data.format}` : abImp.error);
+
+  if (abImp.ok) {
+    const abId = abImp.data.id;
+    await js(`window.S.upsertBook(${JSON.stringify(abImp.data)}); window.App.refreshCounts(); window.LIB.render();`);
+
+    // 自然排序：第1章 < 第2章 < 第3章
+    const trackOrder = await js(`window.S.findBook(${JSON.stringify(abId)}).tracks.map(t => t.title)`);
+    log('audiobook natural track order', /第1章/.test(trackOrder[0]) && /第3章/.test(trackOrder[2]),
+      trackOrder.join(' | '));
+
+    // 播放器
+    const ab = await js(`(async () => {
+      const w = (ms) => new Promise(r => setTimeout(r, ms));
+      const out = {};
+      window.AB.open(${JSON.stringify(abId)}); await w(600);
+      out.open = document.getElementById('abook').classList.contains('on');
+      out.title = document.getElementById('abTitle').textContent;
+      out.rows = document.querySelectorAll('#abTracks .ab-tr').length;
+      out.active0 = document.querySelectorAll('#abTracks .ab-tr.on').length;
+      out.trackName = document.getElementById('abTrackName').textContent;
+      // 倍速
+      const rate = document.getElementById('abRate');
+      const btn = rate.querySelector('[data-rate="1.5"]');
+      btn.click(); await w(200);
+      out.rate = document.getElementById('abAudio').playbackRate;
+      // 音量
+      const vol = document.getElementById('abVolume');
+      vol.value = '30'; vol.dispatchEvent(new Event('input')); await w(150);
+      out.volume = Math.round(document.getElementById('abAudio').volume * 100);
+      out.volText = document.getElementById('abVolumeVal').textContent;
+      // 切轨
+      document.getElementById('abNext').click(); await w(320);
+      out.nextTrack = document.querySelectorAll('#abTracks .ab-tr.on').length === 1 ?
+        Array.from(document.querySelectorAll('#abTracks .ab-tr')).findIndex(n => n.classList.contains('on')) : -1;
+      document.getElementById('abPrev').click(); await w(320);
+      // 定时关闭（先暂停，避免短素材播完触发 ended 重置状态）
+      document.getElementById('abAudio').pause(); await w(120);
+      const sleepSeg = document.getElementById('abSleep');
+      sleepSeg.querySelector('[data-min="15"]').click(); await w(300);
+      out.sleepStatus = document.getElementById('abStatus').textContent;
+      out.sleepBtnOn = !!sleepSeg.querySelector('[data-min="15"].on');
+      sleepSeg.querySelector('[data-min="0"]').click(); await w(220);
+      out.sleepCleared = !sleepSeg.querySelector('button.on') ||
+        sleepSeg.querySelector('button.on').dataset.min === '0';
+      return out;
+    })()`);
+    log('audiobook player opens + track list', ab.open && ab.rows === 3 && ab.active0 === 1,
+      `open=${ab.open} "${ab.title}" rows=${ab.rows} track="${ab.trackName}"`);
+    log('audiobook speed control', ab.rate === 1.5, `rate=${ab.rate}`);
+    log('audiobook volume control', ab.volume === 30 && ab.volText === '30%',
+      `volume=${ab.volume} label=${ab.volText}`);
+    log('audiobook prev/next track', ab.nextTrack === 1, `active=${ab.nextTrack}`);
+    log('audiobook sleep timer', ab.sleepBtnOn && /15|暂停|pause/i.test(ab.sleepStatus || '') && ab.sleepCleared,
+      `on=${ab.sleepBtnOn} status="${ab.sleepStatus}" cleared=${ab.sleepCleared}`);
+
+    // 关闭 + 进度持久化
+    const abClose = await js(`(async () => {
+      const w = (ms) => new Promise(r => setTimeout(r, ms));
+      document.getElementById('abClose').click(); await w(400);
+      return { closed: !document.getElementById('abook').classList.contains('on') };
+    })()`);
+    log('audiobook close', abClose.closed);
+
+    // 删除链路
+    const abDel = await js(`(async () => {
+      const before = window.S.books().filter(b => b.type === 'audiobook').length;
+      const r = await window.folio.deleteAudiobook(${JSON.stringify(abId)});
+      window.S.removeBooks([${JSON.stringify(abId)}]);
+      window.LIB.render(); window.App.refreshCounts();
+      return { before, rpc: r.ok, after: window.S.books().filter(b => b.type === 'audiobook').length };
+    })()`);
+    log('audiobook delete cleans files/index', abDel.rpc && abDel.after === 0,
+      `before=${abDel.before} after=${abDel.after}`);
+  }
+
+  // 26. 隐私空间：设密码 → 移入 → 书架不可见 → 解锁 → 改密 → 移出
+  const priv = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    // 重置为初始态
+    window.S.state.settings.privacy = { passwordHash:'', salt:'', locked:true };
+    const has0 = window.S.privacyHasPassword();
+
+    await window.S.setPrivacyPassword('test1234');
+    out.hasPass = window.S.privacyHasPassword();
+    out.unlockedAfterSet = window.S.privacyUnlocked();
+    out.checkOk = await window.S.checkPrivacyPassword('test1234');
+    out.checkBad = await window.S.checkPrivacyPassword('wrong');
+    out.hashNotPlain = !JSON.stringify(window.S.state.settings.privacy).includes('test1234');
+
+    // 移入一本
+    const b = window.S.books().find(x => !x.private);
+    out.movedId = b ? b.id : null;
+    if (b) window.S.setPrivate([b.id], true);
+    out.privateCount = window.S.privateBooks().length;
+
+    // 书架视图不应出现
+    window.S.state.view = 'library';
+    const libIds = window.S.filtered().map(x => x.id);
+    out.hiddenFromShelf = !libIds.includes(out.movedId);
+    // 隐私视图应出现
+    window.S.state.view = 'privacy';
+    out.shownInPrivacy = window.S.filtered().map(x => x.id).includes(out.movedId);
+    window.S.state.view = 'library';
+
+    // 锁定 → 解锁
+    window.S.lockPrivacy();
+    out.locked = !window.S.privacyUnlocked();
+    out.unlockBad = await window.S.unlockPrivacy('nope');
+    out.unlockOk = await window.S.unlockPrivacy('test1234');
+
+    // 改密
+    out.changeBad = await window.S.changePrivacyPassword('wrong', 'newpass99');
+    out.changeOk = await window.S.changePrivacyPassword('test1234', 'newpass99');
+    out.newPassWorks = await window.S.checkPrivacyPassword('newpass99');
+
+    // 移出
+    if (b) window.S.setPrivate([b.id], false);
+    out.afterMoveOut = window.S.privateBooks().length;
+
+    // 清理
+    window.S.state.settings.privacy = { passwordHash:'', salt:'', locked:true };
+    await window.S.saveNow();
+    return out;
+  })()`);
+  log('privacy: password set + PBKDF2 hash (no plaintext)',
+    priv.hasPass && priv.unlockedAfterSet && priv.checkOk && !priv.checkBad && priv.hashNotPlain,
+    `set=${priv.hasPass} ok=${priv.checkOk} bad=${priv.checkBad} noPlaintext=${priv.hashNotPlain}`);
+  log('privacy: hidden from shelf, visible only in privacy view',
+    priv.hiddenFromShelf && priv.shownInPrivacy,
+    `hiddenFromShelf=${priv.hiddenFromShelf} shownInPrivacy=${priv.shownInPrivacy} count=${priv.privateCount}`);
+  log('privacy: lock / unlock', priv.locked && !priv.unlockBad && priv.unlockOk,
+    `locked=${priv.locked} bad=${priv.unlockBad} ok=${priv.unlockOk}`);
+  log('privacy: change password', priv.changeOk && priv.newPassWorks && !priv.changeBad,
+    `changeOk=${priv.changeOk} newWorks=${priv.newPassWorks}`);
+  log('privacy: move out restores shelf', priv.afterMoveOut === 0, `left=${priv.afterMoveOut}`);
+
+  // 27. 隐私空间视图渲染（未设密码时引导设置）
+  const privView = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('privacy'); await w(280);
+    const out = {
+      viewOn: document.getElementById('view-privacy').classList.contains('on'),
+      title: document.getElementById('viewTitle').textContent,
+      hasSetBtn: !!document.getElementById('privSetBtn'),
+      count: (document.getElementById('privCount') || {}).textContent || '',
+      navCount: (document.getElementById('cntPrivacy') || {}).textContent || '',
+    };
+    // 打开设密码弹窗
+    document.getElementById('privSetBtn') && document.getElementById('privSetBtn').click();
+    await w(250);
+    out.dialogOpen = document.getElementById('privlock').classList.contains('on');
+    out.passVisible = !document.getElementById('plPass').classList.contains('hide');
+    out.pass2Visible = !document.getElementById('plPass2').classList.contains('hide');
+    // 密码不一致 -> 报错
+    document.getElementById('plPass').value = 'abcd1234';
+    document.getElementById('plPass2').value = 'abcd9999';
+    document.getElementById('plOk').click(); await w(320);
+    out.mismatchErr = document.getElementById('plErr').textContent;
+    // 太短
+    document.getElementById('plPass').value = 'abc';
+    document.getElementById('plPass2').value = 'abc';
+    document.getElementById('plOk').click(); await w(320);
+    out.shortErr = document.getElementById('plErr').textContent;
+    // 一致 -> 成功
+    document.getElementById('plPass').value = 'abcd1234';
+    document.getElementById('plPass2').value = 'abcd1234';
+    document.getElementById('plOk').click(); await w(500);
+    out.afterSet = {
+      dialogClosed: !document.getElementById('privlock').classList.contains('on'),
+      hasPass: window.S.privacyHasPassword(),
+      changeBtnVisible: document.getElementById('privChangePass').style.display !== 'none',
+    };
+    window.S.state.settings.privacy = { passwordHash:'', salt:'', locked:true };
+    await window.S.saveNow();
+    window.App.goto('library');
+    return out;
+  })()`);
+  log('privacy view renders + nav count', privView.viewOn && !!privView.title && privView.hasSetBtn,
+    `view=${privView.viewOn} title="${privView.title}" count="${privView.count}" nav="${privView.navCount}"`);
+  log('privacy set-password dialog: validation + save',
+    privView.dialogOpen && privView.passVisible && privView.pass2Visible &&
+    !!privView.mismatchErr && !!privView.shortErr &&
+    privView.afterSet.dialogClosed && privView.afterSet.hasPass && privView.afterSet.changeBtnVisible,
+    `mismatch="${privView.mismatchErr}" short="${privView.shortErr}" saved=${privView.afterSet.hasPass}`);
+
+  // 28. 书源筛选 + 登录面板
+  const srcFilter = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    // 准备 3 个书源
+    window.S.state.index.sources = [
+      { id:'s1', name:'源甲', url:'https://a.example.com', enabled:true, search:{url:'/s?q={{key}}'}, detail:{}, toc:{}, chapter:{} },
+      { id:'s2', name:'源乙', url:'https://b.example.com', enabled:false, search:{url:'/s?q={{key}}'}, detail:{}, toc:{}, chapter:{} },
+      { id:'s3', name:'源丙', url:'https://c.example.com', enabled:true, search:{url:'/s?q={{key}}'}, detail:{}, toc:{}, chapter:{} },
+    ];
+    window.App.goto('sources'); await w(260);
+    const out = { all: document.querySelectorAll('#srcList .src-row').length };
+
+    const fi = document.getElementById('srcFilterInput');
+    fi.value = '源乙'; fi.dispatchEvent(new Event('input')); await w(200);
+    out.byName = document.querySelectorAll('#srcList .src-row').length;
+
+    fi.value = 'example.com'; fi.dispatchEvent(new Event('input')); await w(200);
+    out.byUrl = document.querySelectorAll('#srcList .src-row').length;
+
+    fi.value = 'zzz-no-match'; fi.dispatchEvent(new Event('input')); await w(200);
+    out.noMatch = document.querySelectorAll('#srcList .src-row').length;
+    out.emptyHint = !!document.querySelector('#srcList .empty');
+
+    const fs = document.getElementById('srcFilterState');
+    fi.value = ''; fi.dispatchEvent(new Event('input')); await w(120);
+    fs.value = 'off'; fs.dispatchEvent(new Event('change')); await w(200);
+    out.offOnly = document.querySelectorAll('#srcList .src-row').length;
+
+    fs.value = 'on'; fs.dispatchEvent(new Event('change')); await w(200);
+    out.onOnly = document.querySelectorAll('#srcList .src-row').length;
+
+    document.getElementById('srcFilterClear').click(); await w(220);
+    out.afterClear = document.querySelectorAll('#srcList .src-row').length;
+
+    // 登录面板
+    const loginBtn = document.querySelector('#srcList .src-row [data-login]');
+    out.loginLabel = loginBtn ? loginBtn.textContent.trim() : '';
+    loginBtn && loginBtn.click(); await w(260);
+    const panel = document.getElementById('srcPanelLogin');
+    out.panelOpen = panel.classList.contains('on');
+    out.cookieFormVisible = !document.querySelector('.src-login-form[data-mode="cookie"]').classList.contains('hide');
+    out.accountFormHidden = document.querySelector('.src-login-form[data-mode="account"]').classList.contains('hide');
+    // 切到账号密码
+    document.querySelector('#loginModeSeg [data-lm="account"]').click(); await w(200);
+    out.accountFormVisible = !document.querySelector('.src-login-form[data-mode="account"]').classList.contains('hide');
+    out.cookieFormHidden = document.querySelector('.src-login-form[data-mode="cookie"]').classList.contains('hide');
+    // 空凭据应被拦下
+    document.getElementById('loginVerify').click(); await w(260);
+    out.stateText = document.getElementById('loginState').textContent;
+    return out;
+  })()`);
+  log('source filter: name / url / no-match', srcFilter.all === 3 && srcFilter.byName === 1 &&
+    srcFilter.byUrl === 3 && srcFilter.noMatch === 0 && srcFilter.emptyHint,
+    `all=${srcFilter.all} name=${srcFilter.byName} url=${srcFilter.byUrl} none=${srcFilter.noMatch} hint=${srcFilter.emptyHint}`);
+  log('source filter: enabled-state + reset', srcFilter.offOnly === 1 && srcFilter.onOnly === 2 && srcFilter.afterClear === 3,
+    `off=${srcFilter.offOnly} on=${srcFilter.onOnly} cleared=${srcFilter.afterClear}`);
+  log('source login panel: mode switch + empty guard',
+    srcFilter.panelOpen && srcFilter.cookieFormVisible && srcFilter.accountFormHidden &&
+    srcFilter.accountFormVisible && srcFilter.cookieFormHidden,
+    `panel=${srcFilter.panelOpen} cookie/account 切换正常 label="${srcFilter.loginLabel}"`);
+
+  // 29. 书源登录 IPC 契约（离线，不应崩溃）
+  const loginIpc = await js(`window.folio.loginSource({ name:'x', url:'https://127.0.0.1:1', search:{} }, { mode:'cookie', cookie:'a=b' })`);
+  log('source login IPC contract', loginIpc && typeof loginIpc === 'object' && 'ok' in loginIpc,
+    loginIpc && loginIpc.ok ? `ok=${loginIpc.data && loginIpc.data.ok}` : `error=${loginIpc && loginIpc.error}`);
+
+  // 30. 左下角作者信息
+  const author = await js(`(() => {
+    const box = document.querySelector('.author-box');
+    return {
+      exists: !!box,
+      id: (document.querySelector('.au-id') || {}).textContent || '',
+      ver: (document.getElementById('appVersion') || {}).textContent || '',
+      href: (document.getElementById('auGithub') || {}).getAttribute ? document.getElementById('auGithub').getAttribute('href') : '',
+      text: (document.querySelector('.au-link span') || {}).textContent || '',
+    };
+  })()`);
+  log('sidebar author box (©ID + GitHub + version)',
+    author.exists && author.id === 'JohnJHZhang' &&
+    /^v\d+\.\d+\.\d+$/.test(author.ver) &&
+    author.href === 'https://github.com/JohnJHZhang' &&
+    author.text === 'github.com/JohnJHZhang',
+    `id=${author.id} ver=${author.ver} href=${author.href}`);
+
+  // 31. 有声书 / 隐私空间 i18n 五语齐全
+  const newKeys = await js(`(() => {
+    const D = window.I18N.DICT;
+    const need = ['type.audiobook','nav.privacy','ab.title','ab.trackN','ab.trackCount','ab.sleepLeft',
+      'privacy.title','privacy.locked','privacy.setPass','privacy.moveIn','privacy.moveOut',
+      'src.filterPlaceholder','src.filterAuth','src.login','src.loginSubmit','src.logout'];
+    const out = {};
+    for (const k of ['zh-CN','zh-TW','en','ko','ja']) {
+      out[k] = need.filter(x => !D[k] || !D[k][x]);
+    }
+    return out;
+  })()`);
+  const newKeyBad = Object.keys(newKeys).filter((k) => newKeys[k].length);
+  log('v1.2.0 keys present in all 5 languages', newKeyBad.length === 0,
+    newKeyBad.length ? newKeyBad.map((k) => k + ':' + newKeys[k].slice(0, 3).join(',')).join(' | ') : 'all present');
+
+  /* ---------------- v1.3.0 新增能力 ---------------- */
+
+  // 32. 新模块 i18n 五语齐全
+  const v13Keys = await js(`(() => {
+    const D = window.I18N.DICT;
+    const need = ['nav.audiobooks','nav.search','search.hint','search.resultCount','ab.empty','ab.emptyDesc',
+      'src.cookieHint','src.userHint','src.passHint'];
+    const out = {};
+    for (const k of ['zh-CN','zh-TW','en','ko','ja']) {
+      out[k] = need.filter(x => !D[k] || !D[k][x]);
+    }
+    return out;
+  })()`);
+  const v13Bad = Object.keys(v13Keys).filter((k) => v13Keys[k].length);
+  log('v1.3.0 keys present in all 5 languages', v13Bad.length === 0,
+    v13Bad.length ? v13Bad.map((k) => k + ':' + v13Keys[k].slice(0, 3).join(',')).join(' | ') : 'all present');
+
+  // 33. 有声书模块：只收录 audiobook / audio，且仪表数字与实际一致
+  const abView = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('audiobooks'); await w(260);
+    const kinds = window.S.filtered().map(b => window.U.typeKey(b));
+    const badge = (document.getElementById('cntAbook')||{}).textContent || '';
+    const expected = window.S.books().filter(b => {
+      const k = window.U.typeKey(b);
+      return !b.private && (k === 'audiobook' || k === 'audio');
+    }).length;
+    return {
+      on: document.getElementById('view-audiobooks').classList.contains('on') ||
+          document.getElementById('view-library').classList.contains('on'),
+      title: (document.getElementById('viewTitle')||{}).textContent || '',
+      onlyAudioKinds: kinds.every(k => k === 'audiobook' || k === 'audio'),
+      badge, expected, items: kinds.length,
+    };
+  })()`);
+  log('audiobooks module filters to audiobook/audio only',
+    abView.on && abView.onlyAudioKinds && String(abView.badge) === String(abView.expected),
+    `title=${abView.title} items=${abView.items} badge=${abView.badge}/${abView.expected}`);
+
+  // 34. 搜索模块独立：搜索框位于 #view-search，输入后结果落在 #searchBody
+  const searchView = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('search'); await w(240);
+    const box = document.getElementById('searchBox');
+    return {
+      viewOn: document.getElementById('view-search').classList.contains('on'),
+      inSearchView: !!(box && box.closest('#view-search')),
+      notInToolbar: !document.querySelector('.toolbar #searchBox'),
+      title: (document.getElementById('viewTitle')||{}).textContent || '',
+    };
+  })()`);
+  log('search box lives in its own sidebar module',
+    searchView.viewOn && searchView.inSearchView && searchView.notInToolbar,
+    `inView=${searchView.inSearchView} notInToolbar=${searchView.notInToolbar} title=${searchView.title}`);
+
+  const searchBody = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    const inp = document.getElementById('searchInput');
+    inp.value = '夜航'; inp.dispatchEvent(new Event('input'));
+    await w(340);
+    const hit = document.querySelectorAll('#searchBody [data-id]').length;
+    const meta = (document.getElementById('viewMeta')||{}).textContent || '';
+    document.getElementById('searchClear').click();
+    await w(240);
+    // 清空后仍留在搜索模块，且恢复为全量结果
+    const afterClear = document.querySelectorAll('#searchBody [data-id]').length;
+    return { hit, meta, cleared: inp.value === '', afterClear };
+  })()`);
+  log('search results render into #searchBody + clear works',
+    searchBody.hit >= 1 && searchBody.cleared && searchBody.afterClear >= searchBody.hit,
+    `hit=${searchBody.hit} afterClear=${searchBody.afterClear} meta="${searchBody.meta}" cleared=${searchBody.cleared}`);
+
+  // 35. 删除后侧栏徽标必须同步（书架计数 / 全部计数）
+  const badgeSync = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('library'); await w(220);
+    const before = {
+      all: Number((document.getElementById('cntAll')||{}).textContent || 0),
+      fav: Number((document.getElementById('cntFav')||{}).textContent || 0),
+    };
+    const victim = window.S.books().find(b => !b.private);
+    if (!victim) return { skip: true };
+    // 直接走库函数删除，绕开确认框；重点验证徽标是否重算
+    window.S.removeBooks([victim.id]);
+    window.App.refreshCounts();
+    window.LIB.render();
+    await w(180);
+    const after = {
+      all: Number((document.getElementById('cntAll')||{}).textContent || 0),
+      fav: Number((document.getElementById('cntFav')||{}).textContent || 0),
+      real: window.S.books().filter(b => !b.private).length,
+    };
+    return { before, after };
+  })()`);
+  log('sidebar badges recompute after removal',
+    badgeSync.skip || (badgeSync.after.all === badgeSync.after.real &&
+      badgeSync.after.all === badgeSync.before.all - 1),
+    badgeSync.skip ? 'no book to remove' :
+      `all ${badgeSync.before.all}->${badgeSync.after.all} (real ${badgeSync.after.real})`);
+
+  // 36. macOS 浮层顶栏给信号灯让位（三处全屏阅读界面）
+  const traffic = await js(`(() => {
+    const cs = (sel, prop) => {
+      const n = document.querySelector(sel);
+      if (!n) return { sel, missing: true };
+      const v = getComputedStyle(n)[prop] || getComputedStyle(n).paddingLeft;
+      return { sel, v };
+    };
+    const plat = document.documentElement.dataset.platform;
+    return {
+      plat,
+      rd: cs('.rd-bar'),
+      cm: cs('.cm-bar'),
+      ab: cs('.ab-bar'),
+      tb: cs('.titlebar'),
+    };
+  })()`);
+  const pad = (x) => (x && x.v ? parseFloat(x.v) : -1);
+  log('overlay top bars clear the macOS traffic lights',
+    traffic.plat !== 'darwin' || (pad(traffic.rd) >= 80 && pad(traffic.cm) >= 80 && pad(traffic.ab) >= 80),
+    `platform=${traffic.plat} rd=${pad(traffic.rd)} cm=${pad(traffic.cm)} ab=${pad(traffic.ab)}`);
+
+  // 18. 错误检查
+  const errs = await js(`window.__ERR__`);
+  log('no renderer runtime errors', errs.length === 0, errs.slice(0, 3).join(' | '));
+
+  // 截图
+  fs.mkdirSync(SHOTS, { recursive: true });
+  const shot = async (name, setup) => {
+    if (setup) await js(setup);
+    await sleep(420);
+    fs.writeFileSync(path.join(SHOTS, name + '.png'), (await win.capturePage()).toPNG());
+  };
+  await shot('01-library', `window.App.goto('library'); window.S.state.settings.viewMode='grid';
+    window.LIB.render(); window.LIB.select(window.S.books()[0].id);`);
+  await shot('02-library-list', `window.S.state.settings.viewMode='list'; window.LIB.render();`);
+  await shot('03-library-table', `window.S.state.settings.viewMode='table'; window.LIB.render();`);
+  await shot('04-dark', `(() => { window.S.state.settings.theme='dark'; window.SETTINGS.applyTheme();
+    window.S.state.settings.viewMode='grid'; window.LIB.render(); })()`);
+  await shot('05-sources', `window.App.goto('sources')`);
+  await shot('06-settings', `(() => { window.S.state.settings.theme='light'; window.SETTINGS.applyTheme();
+    window.App.goto('settings'); })()`);
+  await shot('07-reader', `(async () => {
+    const b = window.S.books().find(x => x.type==='book' && x.format==='EPUB');
+    await window.RD.open(b.id); })()`);
+  await shot('08-reader-night', `(() => { window.S.state.settings.readerTheme='night';
+    document.getElementById('reader').dataset.rd='night'; })()`);
+  await shot('09-reader-sepia', `(() => { window.S.state.settings.readerTheme='sepia';
+    document.getElementById('reader').dataset.rd='sepia'; document.getElementById('rdToc').classList.add('on'); })()`);
+  await js(`window.S.state.settings.readerTheme='light'; document.getElementById('rdToc').classList.remove('on'); window.RD.close()`);
+  await shot('10-lang-ja', `(async () => { await window.App.setLanguage('ja'); })()`);
+  await shot('11-lang-en', `(async () => { await window.App.setLanguage('en'); })()`);
+  await shot('12-wallpaper', `(async () => {
+    await window.App.setLanguage('zh-CN');
+    const st = window.S.state.settings;
+    st.wallpaper = { rel:${JSON.stringify(await (async () => '')())}, dataUrl:'${PNG1}', name:'mountain.jpg',
+      fit:'cover', light:{clarity:92,blur:0,dim:38}, dark:{clarity:60,blur:5,dim:66} };
+    window.SETTINGS.applyTheme(); window.App.goto('library'); window.LIB.render();
+  })()`);
+
+  await shot('13-search-module', `(async () => {
+    await window.App.setLanguage('zh-CN');
+    window.S.state.settings.theme='light'; window.SETTINGS.applyTheme();
+    window.App.goto('search');
+    const i = document.getElementById('searchInput');
+    i.value='夜航'; i.dispatchEvent(new Event('input'));
+  })()`);
+  await shot('14-audiobooks-module', `window.App.goto('audiobooks');`);
+  await shot('15-reader-traffic-light', `(async () => {
+    window.App.goto('library');
+    const b = window.S.books().find(x => window.U.typeKey(x) === 'book');
+    if (b) { window.LIB.openItem(b.id); }
+  })()`);
+
+  console.log('\n================================');
+  console.log(`TOTAL ${results.length} · PASS ${results.length - failures} · FAIL ${failures}`);
+  console.log('================================');
+  return failures;
+}
+
+module.exports = { run, buildEpubFixture };

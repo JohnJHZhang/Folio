@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-accent="blue" data-platform="darwin">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data: blob: folio-file: https:; media-src 'self' data: blob: folio-file:; font-src 'self' data: folio-file:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' folio-file:;">
+  <title>Folio</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- 壁纸层 -->
+  <div id="wallpaper">
+    <div class="wp-img" id="wpImg"></div>
+    <div class="wp-scrim" id="wpScrim"></div>
+  </div>
+
+  <div class="titlebar">
+    <div class="tb-title" id="tbTitle">Folio</div>
+  </div>
+
+  <div class="body">
+    <!-- ============ 侧栏 ============ -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="logo">F</div>
+        <div>
+          <div class="name">Folio</div>
+          <div class="sub" data-i18n="app.tagline">阅读，是一种秩序</div>
+        </div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-item active" data-view="library">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H9v16H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 4h4v16H9z"/><path d="M13.6 4.6l3.3-.9a1.5 1.5 0 0 1 1.8 1.1l2.9 11.7a1.5 1.5 0 0 1-1.1 1.8l-3.3.9"/></svg></span>
+          <span class="lbl" data-i18n="nav.library">书架</span>
+          <span class="badge" id="cntAll">0</span>
+        </div>
+        <div class="nav-item" data-view="recent">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.8V12l3 1.9"/></svg></span>
+          <span class="lbl" data-i18n="nav.recent">最近阅读</span>
+          <span class="badge" id="cntRecent">0</span>
+        </div>
+        <div class="nav-item" data-view="favorites">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.2l2.5 5.1 5.6.8-4.1 4 1 5.6-5-2.7-5 2.7 1-5.6-4.1-4 5.6-.8z"/></svg></span>
+          <span class="lbl" data-i18n="nav.favorites">收藏</span>
+          <span class="badge" id="cntFav">0</span>
+        </div>
+        <div class="nav-item" data-view="audiobooks">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5v-1a8 8 0 0 1 16 0v1"/><rect x="2.6" y="13.2" width="4.2" height="7.2" rx="2.1"/><rect x="17.2" y="13.2" width="4.2" height="7.2" rx="2.1"/></svg></span>
+          <span class="lbl" data-i18n="nav.audiobooks">有声书</span>
+          <span class="badge" id="cntAbook">0</span>
+        </div>
+        <div class="nav-item" data-view="search">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="M16 16l4.2 4.2"/></svg></span>
+          <span class="lbl" data-i18n="nav.search">搜索</span>
+        </div>
+        <div class="nav-item" data-view="privacy">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.6" y="10.2" width="14.8" height="9.6" rx="2.2"/><path d="M8.1 10.2V7.6a3.9 3.9 0 0 1 7.8 0v2.6"/><circle cx="12" cy="15" r="1.15"/></svg></span>
+          <span class="lbl" data-i18n="nav.privacy">隐私空间</span>
+          <span class="badge" id="cntPrivacy">0</span>
+        </div>
+        <div class="nav-item" data-view="sources">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.2"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1M15.9 15.9L18 18M18 6l-2.1 2.1M8.1 15.9L6 18"/></svg></span>
+          <span class="lbl" data-i18n="nav.sources">书源</span>
+          <span class="badge" id="cntSrc">0</span>
+        </div>
+        <div class="nav-item" data-view="settings">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.6"/><path d="M19.4 14.3a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5v.2a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg></span>
+          <span class="lbl" data-i18n="nav.settings">设置</span>
+        </div>
+      </div>
+
+      <div class="nav-header">
+        <span data-i18n="nav.shelves">分组书架</span>
+        <button class="add" id="btnNewShelf" title="新建书房">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+
+      <div class="shelf-scroll" id="shelfList"></div>
+
+      <div class="sidebar-foot">
+        <div class="storage-line">
+          <span data-i18n="nav.storage">本地存储</span>
+          <span id="storageText">—</span>
+        </div>
+        <div class="storage-bar"><i id="storageBar" style="width:0%"></i></div>
+        <div class="author-box">
+          <div class="au-line">
+            <span class="au-copy">©</span><span class="au-id">JohnJHZhang</span>
+            <span class="au-ver" id="appVersion">v1.3.0</span>
+          </div>
+          <a class="au-link" id="auGithub" href="https://github.com/JohnJHZhang" title="https://github.com/JohnJHZhang">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.87-.01-1.71-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.86.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.4 9.4 0 0 1 2.5-.34c.85 0 1.71.12 2.5.34 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.35 4.8-4.58 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.69.49A10.02 10.02 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"/></svg>
+            <span>github.com/JohnJHZhang</span>
+          </a>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ============ 主区域 ============ -->
+    <section class="main">
+      <header class="toolbar">
+        <button class="icon-btn" id="btnSidebar" title="侧栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+
+        <div class="tb-title">
+          <h1 id="viewTitle">书架</h1>
+          <div class="meta" id="viewMeta">—</div>
+        </div>
+
+        <div class="tb-spacer"></div>
+
+        <div class="seg" id="viewSeg">
+          <button data-mode="grid" class="on" title="网格">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="1.4"/><rect x="13" y="4" width="7" height="7" rx="1.4"/><rect x="4" y="13" width="7" height="7" rx="1.4"/><rect x="13" y="13" width="7" height="7" rx="1.4"/></svg>
+          </button>
+          <button data-mode="list" title="列表">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12M4.2 6h.01M4.2 12h.01M4.2 18h.01"/></svg>
+          </button>
+          <button data-mode="compact" title="紧凑">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 8h16M4 12h16M4 16h16"/></svg>
+          </button>
+          <button data-mode="table" title="表格">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="5" width="17" height="14" rx="1.6"/><path d="M3.5 9.6h17M9.5 9.6V19"/></svg>
+          </button>
+        </div>
+
+        <button class="icon-btn" id="btnSort" title="排序">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16M7 20l-2.6-2.6M7 20l2.6-2.6M16 20V4M16 4l-2.6 2.6M16 4l2.6 2.6"/></svg>
+        </button>
+        <button class="icon-btn" id="btnFilter" title="筛选">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l-6.2 7.6v5.9L10.2 20v-7.4z"/></svg>
+        </button>
+        <button class="icon-btn" id="btnDetail" title="详情">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M15 4.5v15"/></svg>
+        </button>
+        <button class="btn primary" id="btnImport">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M12 15l-4-4M12 15l4-4"/><path d="M4.5 17.5v1.8a1.2 1.2 0 0 0 1.2 1.2h12.6a1.2 1.2 0 0 0 1.2-1.2v-1.8"/></svg>
+          <span data-i18n="tool.import">导入</span>
+        </button>
+      </header>
+
+      <div class="content" id="content">
+        <!-- 书架视图 -->
+        <div class="view on" id="view-library">
+          <div class="section-head" id="libHead" style="display:none">
+            <div>
+              <h2 id="libTitle">书架</h2>
+              <p id="libSub"></p>
+            </div>
+          </div>
+          <div id="libBody"></div>
+        </div>
+
+        <!-- 有声书视图 -->
+        <div class="view" id="view-audiobooks">
+          <div id="abBody"></div>
+        </div>
+
+        <!-- 搜索视图 -->
+        <div class="view" id="view-search">
+          <div class="search-hero">
+            <div class="search" id="searchBox">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+              <input id="searchInput" type="text" placeholder="搜索书名、作者或书源" autocomplete="off" spellcheck="false">
+              <button class="icon-btn" id="searchClear" title="清空">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </div>
+          </div>
+          <div id="searchBody"></div>
+        </div>
+
+        <!-- 书源视图 -->
+        <div class="view" id="view-sources">
+          <div class="section-head">
+            <div>
+              <h2 data-i18n="src.title">书源管理</h2>
+              <p data-i18n="src.desc">从网址、本地 JSON 文件或直接粘贴导入书源规则，可按需勾选保留或删除。</p>
+            </div>
+          </div>
+
+          <div class="src-import">
+            <div class="imp-card" id="impUrl">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8M12 3.6a14 14 0 0 1 0 16.8M12 3.6a14 14 0 0 0 0 16.8"/></svg></div>
+              <h4 data-i18n="src.add.url">从网址导入</h4>
+              <p>https://…/source.json</p>
+            </div>
+            <div class="imp-card" id="impFile">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 3.5H7a1.5 1.5 0 0 0-1.5 1.5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5z"/><path d="M13.5 3.5v5h5"/></svg></div>
+              <h4 data-i18n="src.add.file">从文件导入</h4>
+              <p>JSON</p>
+            </div>
+            <div class="imp-card" id="impPaste">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4.5" width="12" height="16" rx="1.8"/><path d="M9.5 4.5V3.2h5v1.3M9.5 9.5h5M9.5 13h5M9.5 16.5h3"/></svg></div>
+              <h4 data-i18n="src.add.paste">粘贴规则</h4>
+              <p>JSON</p>
+            </div>
+          </div>
+
+          <div class="src-panel" id="srcPanelUrl">
+            <div class="row">
+              <input class="text" id="srcUrlInput" type="text" placeholder="输入书源 JSON 的网址，例如 https://example.com/source.json">
+              <button class="btn" id="srcUrlFetch">读取</button>
+            </div>
+          </div>
+
+          <div class="src-panel" id="srcPanelPaste">
+            <textarea id="srcPasteArea" placeholder="在此粘贴书源 JSON（支持数组或多个书源对象）"></textarea>
+            <div class="row">
+              <div class="tb-spacer"></div>
+              <button class="btn" id="srcPasteParse">解析</button>
+            </div>
+          </div>
+
+          <div class="src-panel" id="srcPanelPreview">
+            <div class="section-head" style="margin:0 0 6px">
+              <h2 style="font-size:13.5px" data-i18n="src.preview">待导入书源</h2>
+              <div style="display:flex;gap:8px;align-items:center">
+                <button class="btn ghost sm" id="srcPreviewAll">全选</button>
+                <button class="btn primary sm" id="srcPreviewConfirm">导入所选</button>
+              </div>
+            </div>
+            <div class="src-preview-list" id="srcPreviewList"></div>
+          </div>
+
+          <div class="src-toolbar">
+            <h2 style="font-size:14px;font-weight:640" data-i18n="src.list">已导入书源</h2>
+            <span class="cnt" id="srcCount"></span>
+            <div class="tb-spacer"></div>
+            <button class="btn ghost sm hide" id="srcDelSelected" data-i18n="src.deleteSelected">删除所选</button>
+            <button class="btn ghost sm" id="srcSelectAll" data-i18n="src.selectAll">全选</button>
+          </div>
+
+          <div class="src-filter">
+            <div class="search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+              <input id="srcFilterInput" type="text" data-i18n-ph="src.filterPlaceholder" placeholder="按名称或地址筛选">
+            </div>
+            <select class="select" id="srcFilterState">
+              <option value="all" data-i18n="src.filterAll">全部</option>
+              <option value="on" data-i18n="src.filterOn">已启用</option>
+              <option value="off" data-i18n="src.filterOff">已停用</option>
+              <option value="auth" data-i18n="src.filterAuth">已登录</option>
+            </select>
+            <button class="btn ghost sm" id="srcFilterClear" data-i18n="src.filterClear">重置</button>
+          </div>
+
+          <div id="srcList"></div>
+
+          <!-- 书源登录验证 -->
+          <div class="src-panel" id="srcPanelLogin">
+            <div class="section-head" style="margin:0 0 8px">
+              <div>
+                <h2 style="font-size:13.5px" id="loginSrcName" data-i18n="src.login">登录验证</h2>
+                <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="src.verifyHint">将访问书源首页并检查登录态，不做任何写操作。</p>
+              </div>
+            </div>
+            <div class="seg" id="loginModeSeg" style="margin-bottom:10px">
+              <button data-lm="cookie" class="on" data-i18n="src.loginCookie">Cookie</button>
+              <button data-lm="account" data-i18n="src.loginAccount">账号密码</button>
+            </div>
+            <div class="src-login-form" data-mode="cookie">
+              <input class="text" id="loginCookie" type="text" data-i18n-ph="src.cookieHint" placeholder="粘贴浏览器中的 Cookie，例如 sessionid=abc123">
+            </div>
+            <div class="src-login-form hide" data-mode="account">
+              <input class="text" id="loginUser" type="text" data-i18n-ph="src.userHint" placeholder="账号 / 邮箱">
+              <input class="text" id="loginPass" type="password" data-i18n-ph="src.passHint" placeholder="密码">
+            </div>
+            <div class="row" style="margin-top:10px">
+              <span class="chip" id="loginState"></span>
+              <div class="tb-spacer"></div>
+              <button class="btn ghost" id="loginCancel" data-i18n="msg.cancel">取消</button>
+              <button class="btn" id="loginLogout" data-i18n="src.logout">退出登录</button>
+              <button class="btn primary" id="loginVerify" data-i18n="src.loginSubmit">验证登录</button>
+            </div>
+          </div>
+
+          <div class="src-search">
+            <div class="head">
+              <input id="srcSearchInput" type="text" placeholder="输入书名或作者，回车搜索">
+              <select class="select" id="srcSearchScope"></select>
+              <button class="btn primary" id="srcSearchBtn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+                <span data-i18n="src.search">搜索书籍</span>
+              </button>
+            </div>
+            <div id="srcResults"></div>
+          </div>
+        </div>
+
+        <!-- 隐私空间视图 -->
+        <div class="view" id="view-privacy">
+          <div class="section-head">
+            <div>
+              <h2 data-i18n="privacy.title">隐私空间</h2>
+              <p data-i18n="privacy.desc">移入此处的图书、漫画与有声书不会出现在书架、收藏与浏览历史中。</p>
+            </div>
+            <div class="tb-spacer"></div>
+            <span class="chip" id="privCount">0</span>
+            <button class="btn ghost sm" id="privChangePass" data-i18n="privacy.changePass">修改密码</button>
+            <button class="btn ghost sm" id="privLockNow" data-i18n="privacy.lockNow">立即锁定</button>
+          </div>
+          <div id="privBody"></div>
+        </div>
+
+        <!-- 设置视图 -->
+        <div class="view" id="view-settings">
+          <div class="set-wrap">
+            <div class="section-head">
+              <div><h2 data-i18n="set.title">设置</h2></div>
+            </div>
+
+            <!-- 通用 -->
+            <div class="set-group">
+              <h3 data-i18n="set.general">通用</h3>
+              <div class="set-card">
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.language">界面语言</div>
+                    <div class="d" data-i18n="set.languageDesc">菜单、设置项与状态标签会随语言切换</div>
+                  </div>
+                  <div class="ctl"><span id="curLang" class="chip accent"></span></div>
+                </div>
+                <div class="set-row" style="padding-top:10px;padding-bottom:12px">
+                  <div class="lang-grid" id="langGrid"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 外观 -->
+            <div class="set-group">
+              <h3 data-i18n="set.appearance">外观</h3>
+              <div class="set-card">
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.theme">主题</div></div>
+                  <div class="ctl">
+                    <select class="select" id="themeSel">
+                      <option value="light" data-i18n="set.theme.light">浅色</option>
+                      <option value="dark" data-i18n="set.theme.dark">深色</option>
+                      <option value="system" data-i18n="set.theme.system">跟随系统</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.accent">强调色</div></div>
+                  <div class="ctl"><div class="swatches" id="accentRow"></div></div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.density">列表密度</div></div>
+                  <div class="ctl">
+                    <select class="select" id="densitySel">
+                      <option value="comfy" data-i18n="set.density.comfy">宽松</option>
+                      <option value="compact" data-i18n="set.density.compact">紧凑</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 阅读 -->
+            <div class="set-group">
+              <h3 data-i18n="set.reading">阅读</h3>
+              <div class="set-card">
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.eyeCare">护眼阅读模式</div>
+                    <div class="d" data-i18n="set.eyeCareDesc">降低蓝光与对比度，长时阅读更舒适</div>
+                  </div>
+                  <div class="ctl"><div class="switch" id="eyeCareSw"></div></div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.eyeCareWarmth">暖色强度</div></div>
+                  <div class="ctl">
+                    <input type="range" id="eyeCareWarm" min="0" max="100" value="55">
+                    <span class="rng-val" id="eyeCareWarmVal">55</span>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.defaultFont">默认字体</div></div>
+                  <div class="ctl">
+                    <select class="select" id="fontSel">
+                      <option value="serif">Serif</option>
+                      <option value="sans">Sans</option>
+                      <option value="kai">Kai</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.font.custom">自定义字体</div>
+                    <div class="d" data-i18n="set.font.customDesc">导入 TTF / OTF / TTC / WOFF 字体文件，导入后可在上方"默认字体"中选用。</div>
+                  </div>
+                  <div class="ctl">
+                    <button class="btn sm" id="fontImport" data-i18n="set.font.import">导入字体</button>
+                  </div>
+                </div>
+                <div class="font-list" id="fontList"></div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.fontSize">正文字号</div></div>
+                  <div class="ctl">
+                    <input type="range" id="fontSizeRng" min="14" max="26" value="17">
+                    <span class="rng-val" id="fontSizeVal">17</span>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.lineHeight">行高</div></div>
+                  <div class="ctl">
+                    <input type="range" id="lineHeightRng" min="150" max="230" value="186">
+                    <span class="rng-val" id="lineHeightVal">1.86</span>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.pageMargin">页边距</div></div>
+                  <div class="ctl">
+                    <input type="range" id="marginRng" min="16" max="80" value="34">
+                    <span class="rng-val" id="marginVal">34</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 壁纸 -->
+            <div class="set-group">
+              <h3 data-i18n="set.wallpaper">背景壁纸</h3>
+              <div class="set-card" id="wpCard">
+                <div class="wp-block">
+                  <div class="wp-thumb" id="wpThumb">
+                    <div class="wp-thumb-inner" id="wpThumbInner"></div>
+                    <span id="wpThumbLabel" data-i18n="set.wallpaper.none">未设置壁纸</span>
+                  </div>
+                  <div class="set-row" style="padding:0;border:none;min-height:0;margin-bottom:14px">
+                    <div class="lab"><div class="t" id="wpName" data-i18n="set.wallpaper.none">未设置壁纸</div></div>
+                    <div class="ctl">
+                      <button class="btn sm" id="wpPick" data-i18n="set.wallpaper.pick">选择图片</button>
+                      <button class="btn ghost sm" id="wpClear" data-i18n="set.wallpaper.clear">移除壁纸</button>
+                    </div>
+                  </div>
+                  <div class="set-row" style="padding:0;border:none;min-height:0;margin-bottom:14px">
+                    <div class="lab"><div class="t" data-i18n="set.wallpaper.fit">适配方式</div></div>
+                    <div class="ctl">
+                      <div class="seg" id="wpFitSeg">
+                        <button data-fit="cover" class="on" data-i18n="set.wallpaper.fit.cover">填充</button>
+                        <button data-fit="contain" data-i18n="set.wallpaper.fit.contain">完整显示</button>
+                        <button data-fit="original" data-i18n="set.wallpaper.fit.original">原始大小</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="wp-controls">
+                    <div class="wp-col">
+                      <h5><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/></svg><span data-i18n="set.wallpaper.light">浅色模式</span></h5>
+                      <div class="line"><span class="n" data-i18n="set.wallpaper.clarity">清晰度</span>
+                        <input type="range" id="wpLightClarity" min="0" max="100" value="100"><span class="rng-val" id="wpLightClarityVal">100</span></div>
+                      <div class="line"><span class="n" data-i18n="set.wallpaper.blur">模糊</span>
+                        <input type="range" id="wpLightBlur" min="0" max="30" value="0"><span class="rng-val" id="wpLightBlurVal">0</span></div>
+                      <div class="line"><span class="n" data-i18n="set.wallpaper.dim">遮罩浓度</span>
+                        <input type="range" id="wpLightDim" min="0" max="90" value="42"><span class="rng-val" id="wpLightDimVal">42</span></div>
+                    </div>
+                    <div class="wp-col">
+                      <h5><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg><span data-i18n="set.wallpaper.dark">深色模式</span></h5>
+                      <div class="line"><span class="n" data-i18n="set.wallpaper.clarity">清晰度</span>
+                        <input type="range" id="wpDarkClarity" min="0" max="100" value="68"><span class="rng-val" id="wpDarkClarityVal">68</span></div>
+                      <div class="line"><span class="n" data-i18n="set.wallpaper.blur">模糊</span>
+                        <input type="range" id="wpDarkBlur" min="0" max="30" value="6"><span class="rng-val" id="wpDarkBlurVal">6</span></div>
+                      <div class="line"><span class="n" data-i18n="set.wallpaper.dim">遮罩浓度</span>
+                        <input type="range" id="wpDarkDim" min="0" max="90" value="62"><span class="rng-val" id="wpDarkDimVal">62</span></div>
+                    </div>
+                  </div>
+                  <div class="set-row" style="padding:10px 0 0;border:none;min-height:0">
+                    <div class="lab"><div class="d" data-i18n="set.wallpaper.tip">浅色与深色可分别设定清晰度，切换主题时自动套用。</div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 存储 -->
+            <div class="set-group">
+              <h3 data-i18n="set.storage">存储</h3>
+              <div class="set-card">
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.dataRoot">资料库位置</div>
+                    <div class="d mono" id="dataRoot" style="font-size:10.5px;word-break:break-all"></div>
+                  </div>
+                  <div class="ctl"><button class="btn ghost sm" id="btnRevealRoot" data-i18n="detail.reveal">在文件夹中显示</button></div>
+                </div>
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.usage">占用空间</div>
+                    <div class="d" id="usageText">—</div>
+                  </div>
+                  <div class="ctl">
+                    <button class="btn ghost sm" id="btnClearTmp" data-i18n="set.clearTmp">清理临时文件</button>
+                    <button class="btn sm" id="btnBackup" data-i18n="set.backup">备份索引</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 关于 -->
+            <div class="set-group">
+              <h3 data-i18n="set.about">关于</h3>
+              <div class="set-card">
+                <div class="about-card">
+                  <div class="about-logo">F</div>
+                  <div class="about-name">Folio</div>
+                  <div class="about-ver" id="aboutVer">v1.3.0</div>
+                  <div class="about-desc" data-i18n="set.privacy">所有书籍与设置均保存在本机，不上传任何数据。</div>
+                  <div class="about-meta" id="aboutMeta"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 详情面板 ============ -->
+    <aside class="detail" id="detail">
+      <div class="detail-head">
+        <h3 data-i18n="detail.title">书籍详情</h3>
+        <button class="icon-btn" id="btnDetailClose">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="detail-body" id="detailBody"></div>
+    </aside>
+  </div>
+</div>
+
+<!-- 阅读器 -->
+<div class="reader" id="reader" data-rd="light">
+  <div class="rd-bar" id="rdBar">
+    <button id="rdClose" title="退出阅读">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>
+      <span data-i18n="reader.close">退出阅读</span>
+    </button>
+    <button id="rdTocBtn" title="目录">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h16M4 11h16M4 16h10"/></svg>
+    </button>
+    <div class="rd-title" id="rdTitle"></div>
+    <button id="rdFull" title="全屏">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    </button>
+    <button id="rdSet" title="阅读设置">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 6h14M5 12h14M5 18h14"/><circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="8" cy="18" r="2" fill="currentColor" stroke="none"/></svg>
+    </button>
+  </div>
+
+  <div class="rd-main">
+    <div class="rd-toc" id="rdToc">
+      <div class="rd-toc-inner">
+        <div class="rd-toc-head"><span data-i18n="reader.toc">目录</span><span id="rdTocCnt"></span></div>
+        <div class="rd-toc-list" id="rdTocList"></div>
+      </div>
+    </div>
+    <div class="rd-scroll" id="rdScroll">
+      <div class="rd-page" id="rdPage">
+        <div class="rd-ch-title" id="rdChTitle"></div>
+        <div class="rd-text" id="rdText"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="rd-foot" id="rdFoot">
+    <span id="rdPos">—</span>
+    <div class="bar"><i id="rdBarFill" style="width:0%"></i></div>
+    <span class="pct" id="rdPct">0%</span>
+    <button id="rdPrev" title="上一章">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
+    <button id="rdNext" title="下一章">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6l6 6-6 6"/></svg>
+    </button>
+  </div>
+</div>
+
+<!-- 阅读设置浮层 -->
+<div class="rd-pop" id="rdPop">
+  <div class="p-title" data-i18n="reader.settings">阅读设置</div>
+  <div class="p-row"><span class="n" data-i18n="reader.fontSize">字号</span>
+    <input type="range" id="rdFs" min="14" max="28" value="17"><span class="v" id="rdFsV">17</span></div>
+  <div class="p-row"><span class="n" data-i18n="reader.lineHeight">行距</span>
+    <input type="range" id="rdLh" min="150" max="240" value="186"><span class="v" id="rdLhV">1.86</span></div>
+  <div class="p-row"><span class="n" data-i18n="reader.margin">页边距</span>
+    <input type="range" id="rdPad" min="14" max="90" value="34"><span class="v" id="rdPadV">34</span></div>
+  <div class="p-sep"></div>
+  <div class="p-title" data-i18n="reader.font">字体</div>
+  <div class="seg" id="rdFontSeg" style="margin-bottom:10px;width:100%">
+    <button data-f="serif" class="on" style="flex:1">Serif</button>
+    <button data-f="sans" style="flex:1">Sans</button>
+    <button data-f="kai" style="flex:1">Kai</button>
+  </div>
+  <!-- 已导入的自定义字体 -->
+  <div class="seg rd-font-custom hide" id="rdFontCustom" style="margin-bottom:10px;width:100%"></div>
+  <div class="p-title" data-i18n="reader.theme">配色</div>
+  <div class="rd-themes" id="rdThemes">
+    <div class="rd-theme-sw" data-rd="light" data-i18n="reader.normal">常规</div>
+    <div class="rd-theme-sw" data-rd="sepia" data-i18n="reader.sepia">米黄</div>
+    <div class="rd-theme-sw" data-rd="green" data-i18n="reader.green">豆绿</div>
+    <div class="rd-theme-sw" data-rd="eyecare" data-i18n="reader.eyeCare">护眼</div>
+    <div class="rd-theme-sw" data-rd="night" data-i18n="reader.night">夜间</div>
+  </div>
+</div>
+
+<!-- 漫画阅读器 -->
+<div class="comic" id="comic">
+  <div class="cm-bar">
+    <button class="icon-btn" id="cmClose" title="退出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="cm-info">
+      <div class="cm-title" id="cmTitle">—</div>
+      <div class="cm-meta" id="cmMeta"></div>
+    </div>
+    <div style="flex:1"></div>
+    <div class="seg" id="cmFitSeg">
+      <button data-fit="width" class="on" data-i18n="comic.fitWidth">适宽</button>
+      <button data-fit="original" data-i18n="comic.fitOriginal">原始</button>
+    </div>
+    <button class="icon-btn" id="cmTopBtn" title="回到顶部" data-i18n-title="comic.toTop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 19V6M6 12l6-6 6 6"/></svg></button>
+    <button class="icon-btn" id="cmStripBtn" title="缩略图" data-i18n-title="comic.thumbs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="6" width="5" height="12" rx="1"/><rect x="10" y="6" width="5" height="12" rx="1"/><rect x="17" y="6" width="4" height="12" rx="1"/></svg></button>
+  </div>
+
+  <div class="cm-stage flow fit-width" id="cmStage"></div>
+
+  <div class="cm-strip" id="cmStrip"></div>
+
+  <div class="cm-foot">
+    <button class="cm-nav" id="cmPrev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="cm-prog">
+      <div class="cm-bar-track"><i id="cmBarFill" style="width:0%"></i></div>
+      <div class="cm-prog-text"><span id="cmPageNum">1 / 1</span><span id="cmPct">0%</span></div>
+    </div>
+    <button class="cm-nav" id="cmNext"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg></button>
+  </div>
+</div>
+
+<!-- 有声书播放器 -->
+<div class="abook" id="abook">
+  <div class="ab-bar">
+    <button class="icon-btn" id="abClose" title="退出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="ab-info">
+      <div class="ab-title" id="abTitle">—</div>
+      <div class="ab-meta" id="abMeta"></div>
+    </div>
+    <div style="flex:1"></div>
+    <div class="ab-status" id="abStatus"></div>
+    <button class="icon-btn" id="abListBtn" title="章节"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+  </div>
+
+  <div class="ab-main">
+    <div class="ab-art" id="abArt">
+      <div class="ab-art-ph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div>
+    </div>
+    <div class="ab-side">
+      <div class="ab-track" id="abTrackName">—</div>
+      <div class="ab-times"><span id="abCur">0:00</span><span id="abDur">0:00</span></div>
+      <input type="range" class="ab-seek" id="abSeek" min="0" max="1000" value="0" step="1">
+      <div class="ab-ctrl">
+        <button class="ab-btn" id="abPrev" title="上一段"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 6v12L8 12zM6 6v12"/></svg></button>
+        <button class="ab-btn ab-btn-main" id="abPlay"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg></button>
+        <button class="ab-btn" id="abNext" title="下一段"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6v12l10-6zM18 6v12"/></svg></button>
+      </div>
+      <div class="ab-opts">
+        <div class="ab-opt">
+          <span class="n" data-i18n="ab.speed">倍速</span>
+          <div class="seg ab-rate" id="abRate">
+            <button data-rate="0.75">0.75×</button>
+            <button data-rate="1" class="on">1×</button>
+            <button data-rate="1.25">1.25×</button>
+            <button data-rate="1.5">1.5×</button>
+            <button data-rate="2">2×</button>
+          </div>
+        </div>
+        <div class="ab-opt">
+          <span class="n" data-i18n="ab.volume">音量</span>
+          <input type="range" id="abVolume" min="0" max="100" value="80" step="1">
+          <span class="v" id="abVolumeVal">80</span>
+        </div>
+        <div class="ab-opt">
+          <span class="n" data-i18n="ab.sleepTimer">定时关闭</span>
+          <div class="seg" id="abSleep">
+            <button data-min="0" class="on" data-i18n="ab.sleepOff">关闭</button>
+            <button data-min="15">15m</button>
+            <button data-min="30">30m</button>
+            <button data-min="60">60m</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="ab-tracks" id="abTracks"></div>
+  <audio id="abAudio" preload="metadata"></audio>
+</div>
+
+<!-- 隐私空间解锁 / 设密码 -->
+<div class="privlock" id="privlock">
+  <div class="pl-box">
+    <div class="pl-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/><circle cx="12" cy="15" r="1.4" fill="currentColor" stroke="none"/></svg></div>
+    <h3 id="plTitle" data-i18n="privacy.enterPass">输入密码</h3>
+    <p class="pl-desc" id="plDesc" data-i18n="privacy.desc"></p>
+    <input id="plPass" type="password" class="pl-input" data-i18n-ph="privacy.passPlaceholder" placeholder="请输入密码" autocomplete="off">
+    <input id="plPass2" type="password" class="pl-input hide" data-i18n-ph="privacy.passConfirm" placeholder="再次输入密码" autocomplete="off">
+    <input id="plOld" type="password" class="pl-input hide" data-i18n-ph="privacy.oldPass" placeholder="当前密码" autocomplete="off">
+    <div class="pl-err" id="plErr"></div>
+    <div class="pl-acts">
+      <button class="btn ghost" id="plCancel" data-i18n="msg.cancel">取消</button>
+      <button class="btn primary" id="plOk" data-i18n="privacy.unlock">解锁</button>
+    </div>
+    <button class="pl-forgot" id="plForgot" data-i18n="privacy.forgot">忘记密码</button>
+  </div>
+</div>
+
+<!-- 遮罩 / 弹层 -->
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet">
+  <h3 id="sheetTitle"></h3>
+  <p id="sheetText"></p>
+  <input id="sheetInput" type="text" class="hide">
+  <div class="acts">
+    <button class="btn ghost" id="sheetCancel" data-i18n="msg.cancel">取消</button>
+    <button class="btn primary" id="sheetOk" data-i18n="msg.confirm">确定</button>
+  </div>
+</div>
+
+<div class="menu" id="menu"></div>
+<div class="dropzone" id="dropzone">
+  <div class="dz-box">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M12 4L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+    <div class="t">拖入以导入</div>
+    <div class="d">EPUB · TXT · MD · HTM · 音频 · 图片壁纸</div>
+  </div>
+</div>
+<div class="job" id="job">
+  <div class="t"><span id="jobTitle">—</span><span id="jobNum"></span></div>
+  <div class="bar"><i id="jobBar" style="width:0%"></i></div>
+</div>
+<div id="toasts"></div>
+
+<script src="js/i18n.js"></script>
+<script src="js/icons.js"></script>
+<script src="js/util.js"></script>
+<script src="js/state.js"></script>
+<script src="js/library.js"></script>
+<script src="js/reader.js"></script>
+<script src="js/comic.js"></script>
+<script src="js/audiobook.js"></script>
+<script src="js/privacy.js"></script>
+<script src="js/sources.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

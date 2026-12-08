@@ -1,0 +1,34 @@
+[
+  {
+    "name": "示例源 A",
+    "url": "https://example.com",
+    "search": {
+      "url": "/s?q={{key}}",
+      "list": ".item",
+      "name": ".t@text",
+      "link": "a@href"
+    },
+    "toc": {
+      "list": ".cl a",
+      "name": "@text",
+      "link": "@href"
+    },
+    "chapter": {
+      "content": "#content@html"
+    }
+  },
+  {
+    "name": "示例源 B",
+    "url": "https://example.org",
+    "search": {
+      "url": "/s?q={{key}}",
+      "list": ".x",
+      "name": ".n@text",
+      "link": "a@href"
+    }
+  },
+  {
+    "name": "坏源-缺地址",
+    "search": {}
+  }
+]
