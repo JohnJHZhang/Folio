@@ -1,6 +1,7 @@
 'use strict';
 /* 临时验证脚本（不入包）：四种抽取引擎 + 匹配度/聚合 */
 const X = require('../lib/extract');
+const H = require('../lib/html');
 
 let pass = 0, fail = 0;
 function eq(label, got, want) {
@@ -145,6 +146,71 @@ eq('legado nodesOf plain', X.nodesOf(LH, 'class.update_con@tag.li').nodes.length
 
 eq('legado bare field href', X.pick('<a href="/z">t</a>', 'a@href', 'https://a.test'), 'https://a.test/z');
 eq('legado owntext', X.pick('<p>own<b>child</b></p>', 'p@owntext'), 'own');
+
+/* ================================================================
+ * v1.7.2：真实书源（星星小说）暴露的四个根因
+ *   ① nodesOf 不剥 @css: 前缀 → 列表规则变成无效选择器 → 0 节点
+ *   ② <js> / @js: 规则完全不执行
+ *   ③ 分切规则时把 JS 里的 | 与 ## 当分隔符
+ *   ④ @text / @href 裸字段被当 *@field（从子节点找），应为取自身
+ * ================================================================ */
+const SH = `<div id="recent-content" class="content-list"><div id="post-1" class="clear post-1"><h2 class="entry-title"><a href="/article.php?id=1"> 书名甲	</a></h2>
+    <div class="entry-overview"><div class="entry-summary"><p>作者：张三
+简介第一行</p></div><div class="entry-meta"><span class="entry-category"><a href='/c.php?cid=3'>玄幻</a></span></div></div>
+</div><div id="post-2" class="clear post-2"><h2 class="entry-title"><a href="/article.php?id=2"> 书名乙 </a></h2>
+    <div class="entry-overview"><div class="entry-summary"><p>作者：李四</p></div><div class="entry-meta"><span class="entry-category"><a href='/c.php?cid=4'>都市</a></span></div></div>
+</div></div>`;
+
+const shNodes = X.nodesOf(SH, '@css:div#recent-content > div[id^="post-"]');
+eq('v1.7.2 @css: list rule keeps selector', shNodes.nodes.length, 2);
+eq('v1.7.2 css: list rule keeps selector',
+  X.nodesOf(SH, 'css:div#recent-content > div[id^="post-"]').nodes.length, 2);
+eq('v1.7.2 list item name via @css:',
+  X.pick(shNodes.nodes[0], '@css:h2.entry-title a@text', null), '书名甲');
+eq('v1.7.2 list item link absolute',
+  X.pick(shNodes.nodes[0], '@css:h2.entry-title a@href', 'https://a.1006sd.com'),
+  'https://a.1006sd.com/article.php?id=1');
+
+eq('v1.7.2 js: engine detect', X.engineOf('<js>result</js>'), 'js');
+eq('v1.7.2 js: @js: engine detect', X.engineOf('@js: result'), 'js');
+eq('v1.7.2 js: plain echo', X.pick('<b>x</b>', '<js>result</js>'), '<b>x</b>');
+eq('v1.7.2 js: transform result',
+  X.pick('<b class="t">【完结】夜航西飞</b>', '<js>String(result).replace(/[\\s\\S]*?>/, "").replace(/<\\/b>/, "")</js>'),
+  '【完结】夜航西飞');
+eq('v1.7.2 js: result is outerHTML of node',
+  X.pick(shNodes.nodes[0], '<js>String(result)</js>') === '' ? 'empty' : 'html',
+  X.pick(shNodes.nodes[0], '<js>String(result)</js>').indexOf('entry-summary') > -1 ? 'html' : 'text');
+eq('v1.7.2 js: author regex on outerHTML',
+  X.pick(shNodes.nodes[0],
+    '<js>\nvar t = String(result || "");\nvar m = t.match(/作者[:：]\\s*([^<\\n]{1,24})/);\nvar a = m ? m[1].replace(/^\\s+|\\s+$/g, "") : "";\nif (!a || /^\\[db:作者\\]$/.test(a)) a = "佚名";\na\n</js>'),
+  '张三');
+eq('v1.7.2 js: intro extracts entry-summary',
+  X.pick(shNodes.nodes[0],
+    '<js>\nvar t = String(result || "");\nvar m = t.match(/<div class="entry-summary">([\\s\\S]*?)<\\/div>/);\nvar s = m ? m[1].replace(/<[^>]+>/g, " ") : "";\ns.replace(/\\s+/g, " ").replace(/^\\s+|\\s+$/g, "")\n</js>')
+    .indexOf('作者：张三') > -1 ? 'ok' : 'miss', 'ok');
+eq('v1.7.2 js: constant string',
+  X.pick('<b>x</b>', "<js>'https://a.1006sd.com/logo.png'</js>"),
+  'https://a.1006sd.com/logo.png');
+eq('v1.7.2 js: @js: prefix form', X.pick('<b> 7 </b>', '@js: String(result).trim()'), '<b> 7 </b>');
+eq('v1.7.2 js: bad js returns empty', X.pick('<b>x</b>', '<js>throw new Error("x")</js>'), '');
+eq('v1.7.2 js: pipe inside js not split',
+  X.splitAlternatives('<js>body.search(/a|b|c/i)</js>').length, 1);
+eq('v1.7.2 js: ## inside js not split as replace',
+  X.splitReplace('<js>var s = "a##b"; s</js>').rep, null);
+eq('v1.7.2 js: ## survives evaluation',
+  X.pick('<b>x</b>', '<js>var s = "a##b"; s</js>'), 'a##b');
+eq('v1.7.2 js: no fs access',
+  X.pick('<b>x</b>', '<js>typeof require</js>'), 'undefined');
+
+/* ④ 裸字段取自身 */
+eq('v1.7.2 bare @text takes node itself',
+  X.pick(shNodes.nodes[0], '@text', null).indexOf('书名甲') > -1 ? 'full' : 'partial', 'full');
+const shAnchor = H.select(H.parse(SH), 'h2.entry-title a')[0];
+eq('v1.7.2 bare @href on anchor', X.pick(shAnchor, '@href', 'https://e.com'),
+  'https://e.com/article.php?id=1');
+eq('v1.7.2 bare @text on anchor', X.pick(shAnchor, '@text', null), '书名甲');
+eq('v1.7.2 selector @text still selects child',
+  X.pick('<div><h3>标题</h3></div>', 'div@text'), '标题');
 
 console.log(`\nTOTAL ${pass + fail} · PASS ${pass} · FAIL ${fail}`);
 process.exit(fail ? 1 : 0);

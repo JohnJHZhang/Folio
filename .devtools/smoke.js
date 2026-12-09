@@ -1910,6 +1910,87 @@ async function run(win) {
     listChip.hasChip === true && listChip.text.length > 0 && listChip.tipLen > 0,
     `hasChip=${listChip.hasChip} text="${listChip.text}" tipLen=${listChip.tipLen}`);
 
+  /* ================================================================
+   * v1.7.2：星星小说真实书源 —— 导入 → 预览 → 搜索 → 目录 → 正文
+   * 这份书源是用户实测报错的原件，四个根因全踩：
+   *   @css: 列表规则被剥成无效选择器 / 字段规则是 <js> / @text @href 裸字段
+   * ================================================================ */
+  const starPath = path.join(SRC_FIX, '..', 'star-legado.json');
+  const starParsed = await js(`window.folio.parseSourceFile(${JSON.stringify(starPath)})
+    .then(r => r && r.ok ? { ok: true, n: r.data.length,
+      url: (r.data[0].search || {}).url || '',
+      list: (r.data[0].search || {}).list || '',
+      kind: (r.data[0].search || {}).kind || '',
+      tocName: (r.data[0].toc || {}).name || '' } : { ok: false, err: r && r.error })`);
+  log('v1.7.2 star: @css: list rule survives parsing',
+    starParsed.ok === true && starParsed.list === '@css:div#recent-content > div[id^="post-"]',
+    `n=${starParsed.n} list="${starParsed.list}" err=${starParsed.err || ''}`);
+  log('v1.7.2 star: js + kind + bare field rules kept',
+    /^<js>/.test(starParsed.kind) === false && starParsed.kind === '@css:.entry-category a@text'
+    && starParsed.tocName === '@text',
+    `kind="${starParsed.kind}" tocName="${starParsed.tocName}"`);
+
+  const starFlow = await js(`(async () => {
+   try {
+    window.App.goto('sources'); window.SRC.showPane('list');
+    const file = await window.folio.parseSourceFile(${JSON.stringify(starPath)});
+    window.SRC._doImport(file.data);
+    const added = window.sources ? [] : window.S.state.index.sources.filter(s => s.name === '星星小说');
+    const st = added.length ? window.SRC.searchState(added[0]) : { ok: false, key: 'none' };
+    window.SRC.render();
+    const row = document.querySelector('[data-sid="' + (added[0] ? added[0].id : '') + '"]');
+    const chip = row ? row.querySelector('.chip.warn') : null;
+    return { added: added.length, ok: st.ok, key: st.key,
+      hasWarn: !!chip, text: chip ? chip.textContent.trim() : '' };
+   } catch (e) { return { err: String(e && e.message || e) }; }
+  })()`);
+  log('v1.7.2 star: import keeps a valid rule set',
+    starFlow.added === 1 && starFlow.ok === true && starFlow.hasWarn === false,
+    `added=${starFlow.added} ok=${starFlow.ok} key=${starFlow.key} warn=${starFlow.hasWarn} err=${starFlow.err || ''}`);
+
+  // 字段级 / 全链路校验放在独立脚本里跑：渲染进程拿不到 lib，
+  // 且这里必须打桩网络层，否则会真的去访问外网站点。
+  const starFields = execSync(`node ${JSON.stringify(path.join(__dirname, 'check-star.js'))}`,
+    { encoding: 'utf8', env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '' }) }).trim();
+  let sf = {};
+  try { sf = JSON.parse(starFields.split('\n').pop()); } catch (_) { sf = { err: 'unparsable' }; }
+  log('v1.7.2 star: search returns rows without rule errors',
+    sf.n >= 1 && !sf.err,
+    `n=${sf.n} err=${sf.err || ''}`);
+  log('v1.7.2 star: js rules produce real field values',
+    sf.author === '张三' && sf.secondAuthor === '李四'
+    && sf.introHasAuthor === true && sf.kind === '玄幻',
+    `author=${sf.author} author2=${sf.secondAuthor} kind=${sf.kind} intro=${sf.introHasAuthor}`);
+  log('v1.7.2 star: bare @text/@href give full title and absolute url',
+    sf.tocN === 1 && sf.tocTitle === '书名甲' && /article\.php\?id=1$/.test(sf.tocUrl || ''),
+    `tocN=${sf.tocN} title="${sf.tocTitle}" url="${sf.tocUrl}"`);
+  log('v1.7.2 star: js content rule yields body text without footer',
+    sf.chLen > 50 && sf.chBody === true && sf.chNoFooter === true,
+    `len=${sf.chLen} body=${sf.chBody} noFooter=${sf.chNoFooter}`);
+
+  // kind 这类「站点分类」以前被 normalize 丢掉，现在要能从卡片上看出来
+  const kindUi = await js(`(async () => {
+    window.App.goto('search');
+    window.SRC._searchMany = async () => ({ ok: true, data: { items: [
+      { name: '书名甲', author: '张三', kind: '玄幻', link: 'https://star-mock.test/a?id=1',
+        sourceName: '星星小说', sourceUrl: 'https://star-mock.test', matchScore: 100, exact: true },
+    ], failed: [] } });
+    const pool = [{ id: 'k1', name: '星星小说', url: 'https://star-mock.test',
+      enabled: true, search: { url: '/s?q={{key}}', list: '.x', name: 'a@text' } }];
+    const res = await window.SRC.searchOnline ? null : null;
+    const out = await window.SRC.searchPool(pool, '书名甲');
+    window.SRC._searchMany = null;
+    return { n: out.items.length, kind: out.items.length ? out.items[0].kind : '' };
+  })()`);
+  log('v1.7.2 star: kind field survives the whole pipeline',
+    kindUi.n === 1 && kindUi.kind === '玄幻',
+    `n=${kindUi.n} kind=${kindUi.kind}`);
+
+  await js(`(() => {
+    window.S.state.index.sources = window.S.state.index.sources.filter(s => s.name !== '星星小说');
+    window.SRC.render(); window.SRC.clearOnlineCache();
+  })()`);
+
   // 18. 错误检查（v1.7.1 流程后复查）
   const errs2 = await js(`window.__ERR__`);
   log('no renderer runtime errors after v1.7.1 flows', errs2.length === 0,

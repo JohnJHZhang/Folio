@@ -829,6 +829,7 @@
         <div class="ri-main">
           <div class="ri-t">${U.highlight(r.name, kw)}</div>
           <div class="ri-m">${r.author ? `<span>${esc(r.author)}</span>` : ''}
+            ${r.kind ? `<span>${esc(r.kind)}</span>` : ''}
             ${r.status ? `<span>${esc(r.status)}</span>` : ''}
             ${r.lastChapter ? `<span>${esc(r.lastChapter.slice(0, 22))}</span>` : ''}</div>
           <div class="ri-n">${esc(r.sourceName)}${srcBadges(r)}</div>
@@ -1000,6 +1001,7 @@
         <div class="ri-main">
           <div class="ri-t">${U.highlight(r.name, kw)}</div>
           <div class="ri-m">${r.author ? `<span>${esc(r.author)}</span>` : ''}
+            ${r.kind ? `<span>${esc(r.kind)}</span>` : ''}
             ${r.status ? `<span>${esc(r.status)}</span>` : ''}
             ${r.lastChapter ? `<span>${esc(r.lastChapter.slice(0, 22))}</span>` : ''}</div>
           <div class="ri-n">${esc(r.sourceName)}${srcBadges(r)}</div>

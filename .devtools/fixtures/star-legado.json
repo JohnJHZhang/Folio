@@ -1,0 +1,38 @@
+{
+  "bookSourceUrl": "https://a.1006sd.com",
+  "bookSourceName": "星星小说",
+  "bookSourceType": 0,
+  "bookUrlPattern": "https://a.1006sd.com/article.php?id={{id}}",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledExplore": true,
+  "respondTime": 180000,
+  "bookSourceComment": "v1.7.2 回归夹具：全字段 JS 规则 + @css: 列表规则 + 裸 @text/@href",
+  "header": "{\"User-Agent\":\"Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\",\"Accept-Language\":\"zh-CN,zh;q=0.9\"}",
+  "searchUrl": "https://star-mock.test/public/api.php?app=search&q={{key}}&page={{page}}",
+  "exploreUrl": [],
+  "ruleExplore": {},
+  "ruleSearch": {
+    "bookList": "@css:div#recent-content > div[id^=\"post-\"]",
+    "name": "@css:h2.entry-title a@text",
+    "author": "<js>\nvar t = String(result || '');\nvar m = t.match(/作者[:：]\\s*([^<\\n]{1,24})/);\nvar a = m ? m[1].replace(/^\\s+|\\s+$/g, '') : '';\nif (!a || /^\\[db:作者\\]$/.test(a)) a = '佚名';\na\n</js>",
+    "intro": "<js>\nvar t = String(result || '');\nvar m = t.match(/<div class=\"entry-summary\">([\\s\\S]*?)<\\/div>/);\nvar s = m ? m[1].replace(/<[^>]+>/g, ' ') : '';\ns.replace(/\\s+/g, ' ').replace(/^\\s+|\\s+$/g, '')\n</js>",
+    "kind": "@css:.entry-category a@text",
+    "coverUrl": "<js>'https://star-mock.test/template/blogX/static/images/logo.png'</js>",
+    "bookUrl": "@css:h2.entry-title a@href"
+  },
+  "ruleBookInfo": {
+    "name": "@css:h1.entry-title@text",
+    "author": "<js>\nvar t = String(result || '');\nvar m = t.match(/作者[:：]\\s*([^<\\n]{1,24})/);\nvar a = m ? m[1].replace(/^\\s+|\\s+$/g, '') : '';\nif (!a || /^\\[db:作者\\]$/.test(a)) a = '佚名';\na\n</js>",
+    "coverUrl": "<js>'https://star-mock.test/template/blogX/static/images/logo.png'</js>"
+  },
+  "ruleToc": {
+    "chapterList": "@css:.single-breadcrumbs a.article_link",
+    "chapterName": "@text",
+    "chapterUrl": "@href"
+  },
+  "ruleContent": {
+    "content": "<js>\nvar t = String(result || '');\nvar i = t.indexOf('class=\"entry-content\"');\nif (i < 0) { result; } else {\n  var s = t.slice(i);\n  var cut = s.indexOf('class=\"entry-bottom\"');\n  if (cut > 0) s = s.slice(0, cut);\n  cut = s.indexOf('id=\"comment\"');\n  if (cut > 0) s = s.slice(0, cut);\n  s.replace(/<script[\\s\\S]*?<\\/script>/gi, '').replace(/<[^>]+>/g, '\\n').replace(/[ \\t]+/g, ' ').replace(/\\n{2,}/g, '\\n').trim()\n}\n</js>"
+  },
+  "lastUpdateTime": 0
+}

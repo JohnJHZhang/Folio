@@ -310,6 +310,99 @@ eq('normalize plain format', parsed[1].search.list, '.r');
   catch (e) { e3 = e.message; }
   eq('v1.7.1 empty source names searchUrl', /缺少搜索地址/.test(e3), true);
 
+  /* ================================================================
+   * v1.7.2：星星小说书源 —— 全字段 JS 规则 + @css: 列表规则 + 裸字段
+   * 这份书源是用户实测「导入后搜索无结果」的原件，
+   * 它同时踩中四个根因，作为固化的端到端回归用例。
+   * ================================================================ */
+  const HTML_STAR = `<div id="recent-content" class="content-list"><div id="post-51356" class="clear post-51356"><h2 class="entry-title"><a href="/article.php?id=51356"> 书名甲	</a></h2>
+    <div class="entry-overview "><div class="entry-summary">
+            <p>本贴共获得感谢 X
+
+作者：张三
+简介正文第一行</p>
+        </div><div class="entry-meta">
+            <span class="entry-category"><a href='/category.php?cid=3'>玄幻</a><span class="sep">&bullet;</span></span>
+        </div>
+    </div>
+</div><div id="post-51319" class="clear post-51319"><h2 class="entry-title"><a href="/article.php?id=51319"> 书名乙 </a></h2>
+    <div class="entry-overview "><div class="entry-summary"><p>作者：李四
+简介乙</p></div><div class="entry-meta"><span class="entry-category"><a href='/category.php?cid=4'>都市</a></span></div></div>
+</div></div>`;
+
+  const HTML_STAR_CH = `<html><body><h1 class="entry-title">书名甲</h1>
+  <div class="single-breadcrumbs"><a class="article_link" href="/article.php?id=51356">书名甲</a></div>
+  <div class="entry-content"><p>第一段正文内容，这里需要足够长才能通过长度门槛判断，所以多写几个字。</p>
+  <p>第二段正文内容，也要写得够长，避免被当成导航行过滤掉，再多写一些。</p></div>
+  <div class="entry-bottom">底部版权</div><div id="comment">评论区</div></body></html>`;
+
+  const STAR_JS_AUTHOR = '<js>\nvar t = String(result || "");\nvar m = t.match(/作者[:：]\\s*([^<\\n]{1,24})/);\nvar a = m ? m[1].replace(/^\\s+|\\s+$/g, "") : "";\nif (!a || /^\\[db:作者\\]$/.test(a)) a = "佚名";\na\n</js>';
+  const STAR_JS_INTRO = '<js>\nvar t = String(result || "");\nvar m = t.match(/<div class="entry-summary">([\\s\\S]*?)<\\/div>/);\nvar s = m ? m[1].replace(/<[^>]+>/g, " ") : "";\ns.replace(/\\s+/g, " ").replace(/^\\s+|\\s+$/g, "")\n</js>';
+  const STAR_JS_COVER = "<js>'https://star.test/logo.png'</js>";
+  const STAR_JS_CONTENT = '<js>\nvar t = String(result || "");\nvar i = t.indexOf(\'class="entry-content"\');\nif (i < 0) { result; } else {\n  var s = t.slice(i);\n  var cut = s.indexOf(\'class="entry-bottom"\');\n  if (cut > 0) s = s.slice(0, cut);\n  cut = s.indexOf(\'id="comment"\');\n  if (cut > 0) s = s.slice(0, cut);\n  s.replace(/<script[\\s\\S]*?<\\/script>/gi, "").replace(/<[^>]+>/g, "\\n").replace(/[ \\t]+/g, " ").replace(/\\n{2,}/g, "\\n").trim()\n}\n</js>';
+
+  const starRaw = [{
+    bookSourceName: '星星小说', bookSourceUrl: 'https://star.test',
+    header: '{"User-Agent":"Mozilla/5.0 (Linux; Android 13; Pixel 7)","Accept-Language":"zh-CN,zh;q=0.9"}',
+    searchUrl: '/public/api.php?app=search&q={{key}}&page={{page}}',
+    ruleSearch: {
+      bookList: '@css:div#recent-content > div[id^="post-"]',
+      name: '@css:h2.entry-title a@text',
+      author: STAR_JS_AUTHOR, intro: STAR_JS_INTRO, coverUrl: STAR_JS_COVER,
+      kind: '@css:.entry-category a@text',
+      bookUrl: '@css:h2.entry-title a@href',
+    },
+    ruleBookInfo: { name: '@css:h1.entry-title@text', author: STAR_JS_AUTHOR, coverUrl: STAR_JS_COVER },
+    ruleToc: {
+      chapterList: '@css:.single-breadcrumbs a.article_link',
+      chapterName: '@text', chapterUrl: '@href',
+    },
+    ruleContent: { content: STAR_JS_CONTENT },
+  }];
+  const star = E.normalizeSource(starRaw)[0];
+
+  eq('v1.7.2 star: @css: list rule survives normalize',
+    star.search.list, '@css:div#recent-content > div[id^="post-"]');
+  eq('v1.7.2 star: js rules kept verbatim',
+    star.search.author.indexOf('<js>') === 0, true);
+  eq('v1.7.2 star: toc bare @text kept', star.toc.name, '@text');
+  eq('v1.7.2 star: toc bare @href kept', star.toc.link, '@href');
+
+  /* 换一份 net 层替身，只回星星站点 */
+  E.setNetFetcher(async (url) => {
+    const u = String(url);
+    if (u.includes('app=search')) return { status: 200, body: HTML_STAR, headers: {} };
+    if (u.includes('article.php')) return { status: 200, body: HTML_STAR_CH, headers: {} };
+    return { status: 404, body: '', headers: {} };
+  });
+
+  const starItems = await E.searchSource(star, '星', 1);
+  eq('v1.7.2 star: search returns rows', starItems.length, 2);
+  eq('v1.7.2 star: searched name', starItems[0].name, '书名甲');
+  eq('v1.7.2 star: js author', starItems[0].author, '张三');
+  eq('v1.7.2 star: js intro survives', /作者：张三/.test(starItems[0].intro), true);
+  eq('v1.7.2 star: js constant cover', starItems[0].cover, 'https://star.test/logo.png');
+  eq('v1.7.2 star: css kind', starItems[0].kind || '', '玄幻');
+  eq('v1.7.2 star: link absolute',
+    starItems[0].link, 'https://star.test/article.php?id=51356');
+  eq('v1.7.2 star: second row author', starItems[1].author, '李四');
+
+  const starProbe = await E.probeSource(star, { keyword: '星' });
+  eq('v1.7.2 star: probe ok', starProbe.ok, true);
+
+  const starToc = await E.fetchToc(star, starItems[0].link);
+  eq('v1.7.2 star: toc count', starToc.length, 1);
+  eq('v1.7.2 star: toc bare @text full title',
+    starToc[0].title, '书名甲');
+  eq('v1.7.2 star: toc bare @href absolute',
+    starToc[0].url, 'https://star.test/article.php?id=51356');
+
+  const starCh = await E.fetchChapter(star, starItems[0].link);
+  eq('v1.7.2 star: js content extracted',
+    /第一段正文内容/.test(starCh.content), true);
+  eq('v1.7.2 star: js content drops footer',
+    /底部版权|评论区/.test(starCh.content), false);
+
   console.log(`\nTOTAL ${pass + fail} · PASS ${pass} · FAIL ${fail}`);
   process.exit(fail ? 1 : 0);
 })();

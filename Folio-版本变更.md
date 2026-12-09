@@ -2,6 +2,146 @@
 
 ---
 
+## v1.7.2 — 2026-12-08
+
+第十个公开版本。修的仍是同一处 bug：**导入书源后搜不出东西**——但这次是拿用户的真实书源跑出来的结果。
+
+上一版（1.7.1）修的是「顶层 `searchUrl` 被丢弃」，实测 `search.url` 确实对了，可用户把 `星星书源.json` 导进去一搜，还是零结果。于是这次不再靠自造书源，直接把那份文件当验收标准，一路剥到底，发现**还有四个更深的根因**叠在一起。
+
+一句话：**规则终于读对了，但规则本身的语言没人会讲。**
+
+### 四个根因
+
+| # | 根因 | 用户看到的现象 |
+|---|---|---|
+| ① | `nodesOf()` 没剥 `@css:` 前缀 → 列表规则变成无效选择器 | 列表取 0 个节点，报「搜索无结果，规则可能已失效」 |
+| ② | `<js>` / `@js:` 规则完全不执行 | 书名以外全空：作者、简介、封面、正文都是 '' |
+| ③ | 分切规则时把 JS 里的 `\|` 和 `##` 当分隔符 | 脚本被切成几段废代码，执行必然失败 |
+| ④ | `@text` / `@href` 被当成 `*@field` | 取的是子节点而不是自身，目录名被截断 |
+
+### 根因 ①：`@css:` 被吃掉一个字符
+
+列表规则长这样：
+
+```
+@css:div#recent-content > div[id^="post-"]
+```
+
+`splitCssField()` 把 `@` 当字段分隔符，前导的 `@` 被当成空段丢掉，剩下：
+
+```js
+{ sel: 'css:div#recent-content > div[id^="post-"]' }   // ← 前面多出个 "css:"
+```
+
+`css:div#...` 不是合法 CSS 选择器，一个节点都选不中。**同一份 HTML 直接 `select()` 是能选中的**：
+
+```
+div#recent-content                        => 1
+div#recent-content > div[id^="post-"]     => 10   ← 直接 select 正常
+@css:div#recent-content > div[id^="post-"] => 0   ← 走 nodesOf 就废
+```
+
+`bookList` 空 → `searchSource()` 返回 `[]` → UI 显示「搜索无结果」。这就是用户说的「无规则导致书源无法验证」。
+
+修法：`nodesOf()` 解析前先 `stripPrefix(..., 'css')`，并把 `select(parse(body), sel)` 换成 `cssNodes(body, sel)`，顺带让 `.N` 索引在列表规则里也生效。
+
+### 根因 ②：新增 JS 规则引擎
+
+那份书源 5 个字段规则里有 4 个是 JS，形如：
+
+```json
+"author": "<js>\nvar t = String(result || '');\nvar m = t.match(/作者[:：]\\s*([^<\\n]{1,24})/);\nvar a = m ? m[1].replace(/^\\s+|\\s+$/g, '') : '';\nif (!a || /^\\[db:作者\\]$/.test(a)) a = '佚名';\na\n</js>",
+"coverUrl": "<js>'https://a.1006sd.com/template/blogX/static/images/logo.png'</js>",
+"content": "<js>\nvar t = String(result || '');\nvar i = t.indexOf('class=\"entry-content\"');\n...\n</js>"
+```
+
+引擎原先把整串当 CSS 选择器去 `select()`，必然取空。
+
+新增 `lib/jsrule.js`，用 Node `vm` 在独立上下文里跑：
+
+```js
+const ctx = vm.createContext({ result, baseUrl, key, page, book,
+  console: { log() {} }, java: { log() {}, ajax: () => '' } });
+for (const src of [code, `(function(){ ${code}\n })()`]) {
+  try {
+    const v = vm.runInContext(src, ctx, { timeout: 2000 });
+    if (v != null) return String(v);
+  } catch (_) { /* 换一种包装再试 */ }
+}
+```
+
+**安全边界**（都写成了断言）：
+
+- 沙箱内 `typeof require === 'undefined'`，`process` / `fs` 不存在
+- 只注入纯值，不注入任何函数对象（`java` 里的方法是空实现）
+- `timeout: 2000` 中断死循环
+- 脚本抛错返回空串，不把异常抛给整条搜索链——一个字段坏掉不该拖垮一个书源
+
+**`result` 的语义**：Legado 里它是「当前规则的输入」。列表项场景必须给 **outerHTML** 而不是纯文本，因为书源常写 `result.match(/<div class="entry-summary">([\s\S]*?)<\/div>/)`，给文本会让这类正则全部失配。所以对节点取 `htmlOf()`。
+
+### 根因 ③：分切规则要绕开 JS 与正则
+
+`splitReplace()` 找 `##`、`splitAlternatives()` 找 `|`，这两个符号在 JS 里到处都是：
+
+```
+<js>body.search(/a|b|c/i)</js>
+     ↑ 被切成 ["<js>body.search(/a", "b", "c/i)</js>"]
+```
+
+修法：两个函数开头都先判 `isJsRule()`，命中就整条原样返回。
+
+### 根因 ④：`@text` / `@href` 是「取自身」
+
+| 写法 | 含义 |
+|---|---|
+| `h3@text` | 先选 `h3` 子节点，再取文本 |
+| `@text` | 取**当前节点自己**的全部文本 |
+
+原实现把 `@text` 也当 `*@text`（前者），只拿到第一个子节点的文字。那份书源的 `ruleToc` 正好这么写：
+
+```json
+"chapterName": "@text",
+"chapterUrl": "@href"
+```
+
+结果目录名被截断成 `"第 1 章"` 而不是整段标题。现在识别「只有 `@字段` 没有选择器」的形式，把 `sel` 设成 `this`，`cssNodes()` 见到 `this` 直接返回入参本身。
+
+### 顺带：`kind`（分类）字段打通
+
+`ruleSearch.kind` 有规则，但 `aliases` 映射里没有 `bookKind → kind`，`makeItem()` 也没抽——规则读进来了却从没被用。补上映射与抽取，搜索结果卡片现在显示分类。
+
+### 验证：拿用户的真实书源跑
+
+**真实网络（不是桩）**：
+
+```
+书源：星星小说
+搜索命中 = 10
+  · 【毫末生】第十一卷 几见星斗朝南枝 第四章 拨荡心弦 | 佚名 | 玄幻
+详情 = 【毫末生】第十一卷 几见星斗朝南枝 第四章 拨荡心弦
+目录 = 1 章
+正文 = 10499 字
+```
+
+三层测试：
+
+| 测试 | v1.7.1 | v1.7.2 |
+|---|---|---|
+| `check-extract.js` | 73 | **95** |
+| `check-engine.js` | 84 | **102** |
+| `check-star.js` | — | **新增** |
+| `smoke.js` | 141 | **149** |
+
+新增夹具 `.devtools/fixtures/star-legado.json`——按用户原件脱敏而成，域名换成 `star-mock.test`，避免测试联网打真实站点。
+
+### 已知限制变化
+
+- **解除**：「`@js:` / `<js>` 规则暂不支持」
+- **仍不支持**：`@put:` / `@get:` 变量、`&&` / `||` / `%%` 组合运算符、集合写法 `[1,3:-1:2]`
+- **仍不支持**：依赖 `java.ajax()` 真发请求的 JS 规则（沙箱里返回空串）
+
+---
+
 ## v1.7.1 — 2026-12-08
 
 第九个公开版本。修一处 bug：**用书源搜书时提示「缺少搜索规则」，一本都搜不到**。

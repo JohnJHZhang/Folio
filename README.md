@@ -6,7 +6,7 @@ Folio 是一款面向 macOS 与 Windows 的本地阅读客户端，采用 Apple 
 
 整个应用**不依赖任何第三方运行时库**——EPUB 解析、ZIP 解包与打包、PDF 图像流提取、HTML 选择器引擎、编码嗅探、章节切分、SMTP 客户端、WebDAV 客户端全部自研，安装包即开即用。
 
-- **当前版本**：1.7.1
+- **当前版本**：1.7.2
 - **支持平台**：macOS 11.0+（Apple Silicon / Intel）、Windows 10+（64 位）
 - **界面语言**：简体中文 · 繁體中文 · English · 한국어 · 日本語
 
@@ -820,7 +820,7 @@ chapterList→ list         chapterName  → name
 
 `package.json` → `1.7.0`；`#appVersion`、`#aboutVer`、`app.js` 两处兜底字符串同步。
 
-## 八、1.7.1 变更说明
+## 八、1.7.1 变更说明（历史）
 
 > 一句话：修掉「用书源搜书时提示缺少搜索规则」，让**标准 Legado 书源**真正能搜。
 
@@ -967,7 +967,208 @@ if (kind === 'nth-child' && ...)         // 永远不相等 → 静默跳过
 - `.N` 索引目前按「兄弟节点中的序号」解释，与 Legado 的集合写法 `[1,3:-1:2]` 不完全等价
 - 需要 JS 渲染（`webView`）、响应拦截（`loginCheckJs`）的书源仍需后续加内嵌浏览器
 
-## 九、技术实现
+## 九、1.7.2 变更说明
+
+> 一句话：**用户拿真实书源回归后发现 1.7.1 的修复还不够**——那份书源照样搜不出东西。
+> 本版把它彻底跑通，并顺手补齐 Legado 的 `<js>` 规则引擎。
+
+### 为什么 1.7.1 不够
+
+1.7.1 修的是「顶层 `searchUrl` 被丢弃」，实测 `search.url` 确实正确了，
+但用 `星星书源.json` 一搜还是 `count=0`。逐层剥下去，还有**四个更深的根因**：
+
+| # | 根因 | 后果 |
+|---|---|---|
+| ① | `nodesOf()` 没剥 `@css:` 前缀 | 列表规则变成 `css:div#...` 这个无效选择器，**取到 0 个节点** |
+| ② | `<js>` / `@js:` 规则完全不执行 | 书名以外的字段（作者/简介/封面/正文）全空 |
+| ③ | 分切规则时把 JS 里的 `\|` 和 `##` 当分隔符 | 脚本被切成几段废代码 |
+| ④ | `@text` / `@href` 被当成 `*@field` | 取的是「子节点」而不是「当前节点自身」，目录名被截断 |
+
+### 根因 ①：`@css:` 前缀在列表规则里被吃掉
+
+`nodesOf()` 直接把整串交给 `splitCssField()`，而后者把 `@` 当字段分隔符：
+
+```js
+// 输入
+'@css:div#recent-content > div[id^="post-"]'
+// splitCssField 拆出来
+{ sel: 'css:div#recent-content > div[id^="post-"]' }   // ← 前导 @ 被吃掉，剩个 "css:"
+```
+
+`css:div#...` 不是合法 CSS 选择器，`select()` 一个也匹配不到。
+于是 `bookList` 拿到空数组，`searchSource()` 返回 0 条，
+上层 UI 只能显示「搜索无结果，规则可能已失效」——**这就是用户看到的那个「无规则」**。
+
+同一份 HTML 直接 `select()` 是能选中的，问题 100% 在解析侧：
+
+```
+div#recent-content                            => 1
+div#recent-content > div[id^="post-"]         => 10   ← 直接 select 完全正常
+@css:div#recent-content > div[id^="post-"]    => 0    ← 走 nodesOf 就废了
+```
+
+**修法**：`nodesOf()` 先 `stripPrefix(splitReplace(s).body, 'css')` 再解析。
+
+```js
+const core = stripPrefix(splitReplace(s).body, 'css');
+const { sel, idx, excl } = splitCssField(core);
+const nodes = sel ? sliceNodes(cssNodes(body, sel), idx, excl) : [];
+```
+
+顺带把 `select(parse(body), sel)` 换成 `cssNodes(body, sel)`——后者多一道
+`legadoIndexSel()` 改写，`.N` 索引在列表规则里也能用了。
+
+### 根因 ②：新增 `<js>` 规则引擎
+
+那份书源的 5 个字段规则里有 4 个是 JS：
+
+```json
+"author": "<js>\nvar t = String(result || '');\nvar m = t.match(/作者[:：]\\s*([^<\\n]{1,24})/);\n...\na\n</js>",
+"coverUrl": "<js>'https://a.1006sd.com/template/blogX/static/images/logo.png'</js>",
+"content": "<js>\nvar t = String(result || '');\nvar i = t.indexOf('class=\"entry-content\"');\n...\n</js>"
+```
+
+引擎原来完全不知道有这回事，把 `<js>...` 当 CSS 选择器去 `select()`，必然取空。
+
+新增 `lib/jsrule.js`，用 Node 的 `vm` 跑在独立上下文里：
+
+```js
+function isJsRule(rule) {   // <js>...</js> 与 @js:... 两种写法
+  return /^<js>/i.test(rule) || /^@js\s*:/i.test(rule);
+}
+function runJs(rule, result, env) {
+  const ctx = vm.createContext({ result, baseUrl, key, page, book,
+    console: { log() {} }, java: { log() {}, ajax: () => '' } });
+  // 先直接跑（拿最后一条语句的完成值），不行再包成函数体 + return
+  for (const src of [code, `(function(){ ${code}\n })()`]) {
+    try {
+      const v = vm.runInContext(src, ctx, { timeout: 2000 });
+      if (v != null) return String(v);
+    } catch (_) { /* 换一种包装再试 */ }
+  }
+  return '';
+}
+```
+
+**安全边界**：
+
+- 沙箱里 `require` / `process` / `fs` 都不存在（`typeof require === 'undefined'`，已写成断言）；
+- 只注入 `result`（当前内容）、`baseUrl`、`key`、`page`、`book` 几个纯值；
+- `timeout: 2000` 强制中断死循环；
+- 脚本抛错一律返回空串，不把异常抛给整条搜索链——一个字段坏掉不该拖垮一个书源。
+
+**`result` 的语义**：Legado 里它是「当前规则的输入」。列表项场景下必须给 **outerHTML**
+而不是纯文本，因为书源的 JS 常写 `result.match(/<div class="entry-summary">([\s\S]*?)<\/div>/)`，
+给文本会让这类正则全部失配。所以 `jsResult()` 对节点取 `htmlOf()`。
+
+### 根因 ③：分切规则要绕开 JS 与正则
+
+`splitReplace()` 找 `##`、`splitAlternatives()` 找 `|`，这两个分隔符在 JS 里到处都是：
+
+```
+<js>body.search(/a|b|c/i)</js>
+     ↑ splitAlternatives 会切成 ["<js>body.search(/a", "b", "c/i)</js>"]
+```
+
+**修法**：两个函数开头都先判 `isJsRule()`，命中就整条原样返回。
+
+```js
+function splitAlternatives(rule) {
+  const s = String(rule || '');
+  if (isJsRule(s)) return [s];      // 脚本内不动刀
+  ...
+}
+function splitReplace(rule) {
+  if (isJsRule(rule)) return { body: rule, rep: null };   // ## 不当替换分隔符
+  ...
+}
+```
+
+### 根因 ④：`@text` / `@href` 是「取自身」
+
+Legado 里 `@text` 和 `h3@text` 是**两种完全不同**的东西：
+
+| 写法 | 含义 |
+|---|---|
+| `h3@text` | 先选 `h3` 子节点，再取它的文本 |
+| `@text` | 取**当前节点自己**的全部文本 |
+
+原来的 `splitCssField('@text')` 返回 `{ sel: '*', field: 'text' }`——走的是前者，
+只拿到第一个子节点的文字。那份书源的 `ruleToc` 正好这么写：
+
+```json
+"chapterName": "@text",
+"chapterUrl": "@href"
+```
+
+结果目录名被截断（`"第 1 章"` 而不是整段标题）。现在识别出「只有 `@字段` 没有选择器」
+的形式，把 `sel` 设成 `this`（`cssNodes()` 见到 `this` 直接返回入参本身）：
+
+```js
+const self = /^@([A-Za-z][\w-]*)(?:\.(-?\d+)|!(-?\d+))?$/.exec(s);
+if (self && isCssField(self[1])) {
+  return { sel: 'this', field: self[1].toLowerCase(), idx, excl, alt: null };
+}
+```
+
+### 顺带：`kind`（分类）字段打通
+
+那份书源的 `ruleSearch.kind` 是 `@css:.entry-category a@text`，但引擎的
+`aliases` 映射里没有 `bookKind → kind`，`makeItem()` 也没抽这个字段——
+规则读进来了却从来没被用过。现在补上映射与抽取，搜索结果卡片也会显示分类。
+
+### 验证：拿用户的真实书源跑
+
+**真实网络**（不是桩）：
+
+```
+$ node /tmp/e2e-star.js
+书源：星星小说
+搜索命中 = 10
+  · {"name":"【毫末生】第十一卷 几见星斗朝南枝 第四章 拨荡心弦","author":"佚名","kind":"玄幻",
+     "link":"https://a.1006sd.com/article.php?id=51356"}
+详情 = {"name":"【毫末生】...","author":"佚名"}
+目录 = 1 章
+  首章 = {"title":"【毫末生】第十一卷 几见星斗朝南枝 第四章 拨荡心弦",
+          "url":"https://a.1006sd.com/article.php?id=51356"}
+正文 = 10499 字
+  开头: "第四章：拨荡心弦\n　　朝议在有些杂乱中进行。..."
+```
+
+三层测试数字：
+
+| 测试 | v1.7.1 | v1.7.2 | 增量 |
+|---|---|---|---|
+| `check-extract.js` | 73 | **95** | +22（JS 引擎 / `@css:` 列表 / 裸字段） |
+| `check-engine.js` | 84 | **102** | +18（整份星星书源全链路） |
+| `check-star.js` | — | **新增** | 独立全链路脚本，可单跑 |
+| `smoke.js` | 141 | **149** | +8（导入 → 搜索 → 字段 → 分类） |
+
+新增夹具 `.devtools/fixtures/star-legado.json`：按用户原件脱敏而成，
+域名换成 `star-mock.test`，避免测试联网打真实站点。
+
+冒烟里最关键的两条：
+
+```
+PASS  v1.7.2 star: import keeps a valid rule set  — added=1 ok=true key=src.rule warn=false
+PASS  v1.7.2 star: js rules produce real field values  — author=张三 author2=李四 kind=玄幻 intro=true
+PASS  v1.7.2 star: bare @text/@href give full title and absolute url  — tocTitle="书名甲"
+PASS  v1.7.2 star: js content rule yields body text without footer  — len=97 body=true noFooter=true
+```
+
+### 已知限制（本版更新）
+
+1.7.1 里「`@js:` / `<js>` 混排规则暂不支持」这条**已经不再成立**，本版支持了。
+仍然不支持的是：
+
+- `@put:` / `@get:` 变量、`&&` / `||` / `%%` 组合运算符
+- `.N` 索引按「兄弟节点中的序号」解释，与 Legado 的集合写法 `[1,3:-1:2]` 不完全等价
+- 需要 JS 渲染（`webView`）、响应拦截（`loginCheckJs`）的书源仍需后续加内嵌浏览器
+- JS 沙箱只提供 `result` / `baseUrl` / `key` / `page` / `book` 与空的 `java` 对象，
+  书源若依赖 `java.ajax()` 真发请求，目前返回空串
+
+
+## 十、技术实现
 
 ### 架构
 
@@ -1036,7 +1237,7 @@ if (kind === 'nth-child' && ...)         // 永远不相等 → 静默跳过
 
 ---
 
-## 十、运行与打包
+## 十一、运行与打包
 
 ### 开发运行
 
@@ -1092,7 +1293,7 @@ python3 .devtools/make-comic-fixture.py
 
 ---
 
-## 十一、数据存储
+## 十二、数据存储
 
 所有数据保存在本机，不上传任何服务器：
 
@@ -1122,7 +1323,7 @@ library/
 
 ---
 
-## 十二、隐私说明
+## 十三、隐私说明
 
 - 无账号体系，无遥测，无行为上报
 - 所有书籍、笔记、进度、壁纸、字体仅存于本机
@@ -1134,9 +1335,10 @@ library/
 
 ---
 
-## 十三、已知限制
+## 十四、已知限制
 
-- 书源规则引擎覆盖 CSS 选择器常用子集，不含 XPath 与完整 JavaScript 规则
+- 书源规则引擎覆盖 CSS / XPath / JSONPath / 正则 / JavaScript 五种规则，
+  但 JS 沙箱只注入 `result` / `baseUrl` / `key` / `page` / `book`，书源依赖 `java.ajax()` 真发请求时返回空串
 - EPUB 仅解析文字与基础元信息，不渲染固定版式（EPUB3 Fixed Layout）与内嵌样式
 - 有声书不含语音转文字，也不支持章节内嵌标记（cue / chapter）跳转
 - 隐私空间忘记密码无法找回，只能清空重设
