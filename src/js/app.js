@@ -154,23 +154,30 @@
     S.state.view = view;
     $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
 
-    // 最近阅读、收藏、有声书与书架共用同一个视图容器（内容由 filtered() 按 view 过滤）
+    // 最近阅读、收藏、有声书、漫画与书架共用同一个视图容器（内容由 filtered() 按 view 过滤）
     const container = (view === 'recent' || view === 'favorites' || view === 'audiobooks')
       ? 'library' : view;
     $$('.view').forEach((v) => v.classList.toggle('on', v.id === 'view-' + container));
 
     const libraryish = view === 'library' || view === 'favorites' || view === 'recent'
-      || view === 'audiobooks' || view === 'search';
+      || view === 'audiobooks' || view === 'comics' || view === 'search';
+    const isHome = view === 'home';
     const noChrome = view === 'settings' || view === 'privacy';
     // 详情面板只在书架类视图中出现
     $('#detail').style.display = libraryish ? '' : 'none';
     $('#viewSeg').classList.toggle('hide', !libraryish);
     $('#btnSort').classList.toggle('hide', !libraryish);
     $('#btnFilter').classList.toggle('hide', !libraryish);
-    $('#btnImport').classList.toggle('hide', noChrome);
+    $('#btnImport').classList.toggle('hide', noChrome || isHome);
+    if (isHome) { $('#viewSeg').classList.add('hide'); $('#btnSort').classList.add('hide'); $('#btnFilter').classList.add('hide'); }
     $('#btnDetail').classList.toggle('hide', noChrome);
 
-    if (view === 'sources') {
+    if (view === 'home') {
+      // v1.8.0：首页数据看板
+      $('#viewTitle').textContent = t('nav.home');
+      $('#viewMeta').textContent = t('home.meta');
+      if (window.HOME) HOME.render();
+    } else if (view === 'sources') {
       // v1.6.0：书源改为一级目录（hub）+ 二级目录（已导入书源），标题与计数交给 showPane 维护
       if (SRC.showPane) SRC.showPane(SRC.pane || 'hub');
       SRC.render();
@@ -201,7 +208,7 @@
     } else {
       const map = {
         recent: 'nav.recent', favorites: 'nav.favorites',
-        audiobooks: 'nav.audiobooks', library: 'nav.library',
+        audiobooks: 'nav.audiobooks', comics: 'nav.comics', library: 'nav.library',
       };
       const tv = t(map[view] || 'nav.library');
       if (tv !== (map[view] || 'nav.library')) $('#viewTitle').textContent = tv;
@@ -210,17 +217,46 @@
     $('#content').scrollTop = 0;
   };
 
-  /* ================= 书架侧栏 ================= */
+  /* ================= 分组（融入各模块，不再独立展示） ================= */
+
+  /** 哪些模块需要显示分组筛选入口 */
+  const GROUP_VIEWS = ['library', 'recent', 'favorites', 'audiobooks', 'comics', 'privacy'];
+
+  /**
+   * v1.8.0：分组不再是左侧独立模块，而是各模块内部的一个筛选维度。
+   * 这里按当前模块统计组内条目数——书架只数图书，有声书只数音频，
+   * 漫画只数漫画，隐私空间只数隐私条目，避免出现「0 本的分组」。
+   */
+  function groupCount(shelfId) {
+    const v = S.state.view;
+    return S.books().filter((b) => {
+      if (b.shelfId !== shelfId) return false;
+      if (v === 'privacy') return !!b.private;
+      if (b.private) return false;
+      const k = U.typeKey(b);
+      if (v === 'audiobooks') return k === 'audiobook' || k === 'audio';
+      if (v === 'comics') return k === 'comic';
+      return k !== 'comic' && k !== 'audiobook' && k !== 'audio';
+    }).length;
+  }
+
   function renderShelves() {
     const box = $('#shelfList');
+    const head = box.parentNode.querySelector('.nav-header');
+    if (!box) return;
+    // 分组入口只在书架类模块出现，搜索/书源/设置里没有意义
+    const showGroups = GROUP_VIEWS.includes(S.state.view);
+    if (head) head.style.display = showGroups ? '' : 'none';
+    if (!showGroups) { box.innerHTML = ''; return; }
+
     const arr = S.shelves();
     if (!arr.length) {
       box.innerHTML = `<div style="padding:8px 10px;font-size:11.5px;color:var(--text-3);line-height:1.5">
-        ${esc(t('shelf.new'))} · ${esc(t('shelf.folder'))}</div>`;
+        ${esc(t('shelf.new'))}</div>`;
       return;
     }
     box.innerHTML = arr.map((s) => {
-      const n = S.shelfBookCount(s.id);
+      const n = groupCount(s.id);
       return `<div class="shelf-item ${S.state.shelfId === s.id ? 'active' : ''}" data-shelf="${esc(s.id)}">
         <span class="dot"></span>
         <span class="lbl">${esc(s.name)}</span>
@@ -232,8 +268,9 @@
     box.querySelectorAll('.shelf-item').forEach((n) => {
       n.addEventListener('click', (e) => {
         if (e.target.closest('[data-sm]')) return;
-        S.state.shelfId = n.dataset.shelf;
-        App.goto('library');
+        const id = n.dataset.shelf;
+        // v1.8.0：分组是模块内的筛选，再次点击同一个分组即取消筛选，留在当前模块
+        S.state.shelfId = (S.state.shelfId === id) ? null : id;
         renderShelves();
         LIB.render();
       });
@@ -254,7 +291,7 @@
           {
             label: t('shelf.menu.delete'), icon: 'trash', danger: true, onClick: async () => {
               const ok = await UI.confirm(t('shelf.confirmDelete'));
-              if (ok) { S.removeShelf(id); renderShelves(); App.goto('library'); }
+              if (ok) { S.removeShelf(id); renderShelves(); LIB.render(); }
             },
           },
         ]);
@@ -296,7 +333,8 @@
         const view = n.dataset.view;
         if (!view) return;
         // 从侧栏进入书架类视图时清掉书架过滤，避免“点了没反应”的错觉
-        if (view === 'library' || view === 'recent' || view === 'favorites' || view === 'audiobooks') {
+        if (view === 'library' || view === 'recent' || view === 'favorites'
+          || view === 'audiobooks' || view === 'comics') {
           S.state.shelfId = null;
         }
         App.goto(view);
@@ -396,10 +434,27 @@
           LIB.render(); LIB.renderSearchMeta();
           if (SRC.clearOnline) SRC.clearOnline();
         }
+        // v1.8.0：回车确认时才写入搜索历史，避免每敲一个字都留痕
+        if (e.key === 'Enter') {
+          const kw = e.target.value.trim();
+          if (kw) { S.pushSearchHistory(kw); LIB.renderSearchHistory(); }
+        }
       });
     }
     const $sc = $('#searchClear');
     if ($sc) $sc.addEventListener('click', () => LIB.clearSearch());
+
+    // v1.8.0：一键清空搜索历史
+    const $shc = $('#shClear');
+    if ($shc) {
+      $shc.addEventListener('click', async () => {
+        const ok = await UI.confirm(t('search.historyClearConfirm'));
+        if (!ok) return;
+        S.clearSearchHistory();
+        LIB.renderSearchHistory();
+        UI.toast(t('search.historyCleared'));
+      });
+    }
 
     if (LIB.bindSearchFilters) LIB.bindSearchFilters();
     if (SRC.bindOnlineSwitch) SRC.bindOnlineSwitch();
@@ -540,6 +595,7 @@
     AB.init();
     PRIV.init();
     SRC.init();
+    if (window.REST) REST.init();
     ZL.init();
     IMP.init();
 
@@ -557,7 +613,7 @@
     // 初始视图
     const q = new URLSearchParams(location.search);
     // 初始视图：导航首项为「搜索」，故默认落在搜索模块
-    App.goto(q.get('view') || 'search');
+    App.goto(q.get('view') || 'home');
     App.refreshCounts();
     LIB.render();
     LIB.renderSearchMeta();

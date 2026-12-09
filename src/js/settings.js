@@ -59,25 +59,57 @@
     const st = S.state.settings;
     const sel = $('#fontSel');
     if (!sel) return;
-    const builtin = [
-      ['serif', 'Serif'], ['sans', 'Sans'], ['kai', 'Kai'],
+    /*
+     * v1.8.0：字体下拉分两组。
+     * 第一组是随软件内嵌的开源 / 免费商用字体（同安装包分发，跨平台字形一致），
+     * 第二组是系统衬线 / 无衬线 / 楷体兜底，最后是用户自己导入的字体。
+     * 内置字体排在前面并用 optgroup 标注来源，用户一眼能看出哪些不用另外装。
+     */
+    const builtinSys = [
+      ['serif', t('font.sys.serif')], ['sans', t('font.sys.sans')], ['kai', t('font.sys.kai')],
     ];
-    sel.innerHTML = builtin.map(([v, l]) => `<option value="${v}">${l}</option>`).join('') +
-      fontsCache.map((f) => `<option value="${f.family}">${esc(f.name)}</option>`).join('');
-    // 已选字体若已不存在，回退到衬线体
-    const ok = builtin.some(([v]) => v === st.readerFont) || fontsCache.some((f) => f.family === st.readerFont);
-    if (!ok) st.readerFont = 'serif';
+    const builtinList = (window.FOLIO_FONTS ? FOLIO_FONTS.BUILTIN : []);
+    let html = '';
+    if (builtinList.length) {
+      html += `<optgroup label="${esc(t('font.group.builtin'))}">` +
+        builtinList.map((f) => `<option value="${f.key}">${esc(t(f.name))}</option>`).join('') +
+        '</optgroup>';
+    }
+    html += `<optgroup label="${esc(t('font.group.system'))}">` +
+      builtinSys.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('') +
+      '</optgroup>';
+    if (fontsCache.length) {
+      html += `<optgroup label="${esc(t('font.group.custom'))}">` +
+        fontsCache.map((f) => `<option value="${f.family}">${esc(f.name)}</option>`).join('') +
+        '</optgroup>';
+    }
+    sel.innerHTML = html;
+
+    // 已选字体若已不存在，回退到内置默认字体（思源黑体）
+    const fallback = (window.FOLIO_FONTS && FOLIO_FONTS.DEFAULT) || 'serif';
+    const ok = builtinSys.some(([v]) => v === st.readerFont) ||
+      builtinList.some((f) => f.key === st.readerFont) ||
+      fontsCache.some((f) => f.family === st.readerFont);
+    if (!ok) st.readerFont = fallback;
     sel.value = st.readerFont;
 
-    // 字体列表
+    // 字体列表：内置字体只展示不可删，导入字体保留删除按钮
     const box = $('#fontList');
     if (box) {
-      box.innerHTML = fontsCache.length ? fontsCache.map((f) => `
+      const builtinCards = builtinList.map((f) => `
+        <div class="font-item builtin" data-key="${esc(f.key)}">
+          <span class="fi-name" style="font-family:'${esc(f.family)}'">${esc(t(f.name))}</span>
+          <span class="fi-sample" style="font-family:'${esc(f.family)}'">Aa 你好 123</span>
+          <span class="fi-tag">${esc(t('font.builtinTag'))}</span>
+        </div>`).join('');
+      const customCards = fontsCache.map((f) => `
         <div class="font-item" data-rel="${esc(f.rel)}">
           <span class="fi-name" style="font-family:'${esc(f.family)}'">${esc(f.name)}</span>
           <span class="fi-sample" style="font-family:'${esc(f.family)}'">Aa 你好 123</span>
           <button class="icon-btn fi-del" data-del="${esc(f.rel)}" title="${esc(t('shelf.menu.delete'))}">${ICON.trash}</button>
-        </div>`).join('') : `<div class="font-empty">${esc(t('set.font.empty'))}</div>`;
+        </div>`).join('');
+      const custom = customCards || `<div class="font-empty">${esc(t('set.font.empty'))}</div>`;
+      box.innerHTML = builtinCards + custom;
 
       $$('#fontList [data-del]').forEach((b) => b.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -92,6 +124,22 @@
       }));
     }
 
+    // v1.8.0：阅读器浮层里的内置字体按钮（两个字重、字形中性，放最前面）
+    const biSeg = $('#rdFontBuiltin');
+    if (biSeg) {
+      biSeg.innerHTML = builtinList.map((f) => `
+        <button data-f="${esc(f.key)}" style="flex:1;font-family:'${esc(f.family)}'">${esc(t(f.name).slice(0, 10))}</button>`).join('');
+      biSeg.classList.toggle('hide', !builtinList.length);
+      U.$$('#rdFontBuiltin button').forEach((b) => b.addEventListener('click', () => {
+        S.state.settings.readerFont = b.dataset.f;
+        S.saveSettings();
+        U.$$('#rdFontBuiltin button').forEach((x) => x.classList.toggle('on', x === b));
+        U.$$('#rdFontSeg button').forEach((x) => x.classList.remove('on'));
+        U.$$('#rdFontCustom button').forEach((x) => x.classList.remove('on'));
+        if (window.RD) window.RD.applyStyle && window.RD.applyStyle();
+      }));
+    }
+
     // 阅读器浮层里的自定义字体按钮
     const seg = $('#rdFontCustom');
     if (seg) {
@@ -103,6 +151,7 @@
         S.saveSettings();
         U.$$('#rdFontCustom button').forEach((x) => x.classList.toggle('on', x === b));
         U.$$('#rdFontSeg button').forEach((x) => x.classList.remove('on'));
+        U.$$('#rdFontBuiltin button').forEach((x) => x.classList.remove('on'));
         if (window.RD) window.RD.applyStyle && window.RD.applyStyle();
       }));
     }
@@ -289,6 +338,8 @@
     $('#lineHeightVal').textContent = (st.lineHeight / 100).toFixed(2);
     $('#marginRng').value = st.pageMargin;
     $('#marginVal').textContent = st.pageMargin;
+    // v1.8.0：久读提醒
+    if (window.REST) REST.sync();
 
     refreshWallpaperUI();
     refreshStorage();
@@ -570,6 +621,21 @@
       $('#eyeCareSw').classList.toggle('on', st().eyeCare);
       applyEyeCare(); S.saveSettings();
     });
+    // v1.8.0：长时间阅读提醒
+    $('#brkSw').addEventListener('click', () => {
+      const c = st().readerBreak || (st().readerBreak = { enabled: false, interval: 45 });
+      c.enabled = !c.enabled;
+      $('#brkSw').classList.toggle('on', c.enabled);
+      S.saveSettings();
+      if (window.REST) REST.reset();
+    });
+    $('#brkInterval').addEventListener('change', (e) => {
+      const c = st().readerBreak || (st().readerBreak = { enabled: true, interval: 45 });
+      c.interval = Number(e.target.value) || 45;
+      S.saveSettings();
+      if (window.REST) REST.reset();
+    });
+
     $('#eyeCareWarm').addEventListener('input', (e) => {
       st().eyeCareWarmth = Number(e.target.value);
       $('#eyeCareWarmVal').textContent = e.target.value;

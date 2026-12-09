@@ -136,12 +136,23 @@
     });
   }
 
+  /* v1.8.0：漫画阅读时长统计 */
+  let cmSessionStart = 0;
+  function cmFlush() {
+    if (cmSessionStart) {
+      S.addReadingTime('comic', Date.now() - cmSessionStart);
+      cmSessionStart = 0;
+    }
+  }
+
   CM.open = async function (id) {
     const b = S.findBook(id);
     if (!b) return;
     S.state.activeBook = b;
     state.bookId = id;
     state.open = true;
+    cmSessionStart = Date.now();
+    if (window.REST) REST.setActive('comic', true);
 
     const root = $('#comic');
     root.classList.add('on');
@@ -173,6 +184,8 @@
   };
 
   CM.close = function () {
+    cmFlush();
+    if (window.REST) REST.setActive('comic', false);
     state.open = false;
     state.bookId = null;
     $('#comic').classList.remove('on');

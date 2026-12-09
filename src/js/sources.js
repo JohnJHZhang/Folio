@@ -28,11 +28,31 @@
         : t('src.count', { n: arr.length }) + ' · ' +
           t('src.enabledCount', { n: arr.filter((s) => s.enabled !== false).length });
     }
+    // v1.8.0：Z-Library / 平台导入这两个面板现在挂在**一级目录**下，
+    // 进入一级时收起，只有点对应卡片才展开，避免一进来就是一大片表单。
+    syncHubPanes();
     // 进入二级目录时滚动回顶部，避免带着一级的滚动位置
     const host = $('#view-sources');
     if (host && SRC.pane === 'list') host.scrollTop = 0;
   }
   SRC.showPane = showPane;
+
+  /**
+   * 一级目录里的两个可展开面板（Z-Library / 其他平台导入）。
+   * only 为 null 时全部收起；给 'zlib' / 'platform' 则只展开对应那块。
+   */
+  function syncHubPanes(only) {
+    const z = $('#srcPanelZlib');
+    const p = $('#srcPanelImport');
+    if (z) z.classList.toggle('on', only === 'zlib');
+    if (p) p.classList.toggle('on', only === 'platform');
+    const cards = { hubZlib: 'zlib', hubPlatform: 'platform' };
+    for (const id of Object.keys(cards)) {
+      const n = $('#' + id);
+      if (n) n.classList.toggle('expanded', only === cards[id]);
+    }
+  }
+  SRC.syncHubPanes = syncHubPanes;
 
   function sources() { return S.state.index.sources || []; }
 
@@ -304,6 +324,23 @@
     }
     const paneBack = $('#srcPaneBack');
     if (paneBack) paneBack.addEventListener('click', () => showPane('hub'));
+
+    /* v1.8.0：Z-Library / 平台导入在一级目录里就地展开 */
+    const hubZlib = $('#hubZlib');
+    if (hubZlib) {
+      hubZlib.addEventListener('click', () => {
+        const isOn = $('#srcPanelZlib') && $('#srcPanelZlib').classList.contains('on');
+        syncHubPanes(isOn ? null : 'zlib');
+      });
+    }
+    const hubPlat = $('#hubPlatform');
+    if (hubPlat) {
+      hubPlat.addEventListener('click', () => {
+        const isOn = $('#srcPanelImport') && $('#srcPanelImport').classList.contains('on');
+        syncHubPanes(isOn ? null : 'platform');
+        if (!isOn && window.IMP && IMP.renderPlatforms) IMP.renderPlatforms();
+      });
+    }
 
     $('#impUrl').addEventListener('click', () => {
       $('#srcPanelPaste').classList.remove('on');
@@ -755,7 +792,13 @@
     /** 已成功返回过结果的关键词，避免筛选变化时重复打网络 */
     cache: new Map(),
   };
-  const ONLINE_MAX_SRC = 6;
+  /*
+   * v1.8.0：原来这里写死 6，导致「只搜了 6 个书源」——用户导入 20 个源，
+   * 只有前 6 个会被检索，其余的永远不出结果。检索范围必须等于「全部启用书源」。
+   * concurrency 只控制同时发出多少请求，不限制总数；这里的上限仅用于
+   * 拦住「误导入上千个源」这种极端情况，正常使用不会触及。
+   */
+  const ONLINE_MAX_SRC = 500;
 
   /** 在线检索开关（默认开启），关闭后搜索模块只查本地书架 */
   function onlineOn() {

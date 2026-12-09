@@ -11,12 +11,37 @@
     sortKey: 'added',
     sortDir: 'desc',
     filterType: 'all',
+    /*
+     * v1.8.0：列表 / 紧凑 / 表格三种视图的列宽（px）。
+     * 存成"视图 -> 列名 -> 宽度"，拖动表头分隔线后就地写回并持久化。
+     */
+    colWidths: {
+      list: { main: 0, prog: 74, act: 64 },
+      compact: { author: 120, words: 64, prog: 64 },
+      table: { title: 0, author: 130, words: 88, progress: 84, size: 92, added: 128 },
+    },
     eyeCare: false,
     eyeCareWarmth: 55,
-    readerFont: 'serif',
+    /*
+     * v1.8.0：默认字体改为内置的思源黑体。
+     * 不再用 'serif' —— 原来 'serif' 走的是系统衬线栈，各平台字形差异极大，
+     * 而内嵌的思源黑体在 macOS / Windows 上是同一套字形，正文观感稳定。
+     */
+    readerFont: 'noto',
     fontSize: 17,
     lineHeight: 186,
     pageMargin: 34,
+    // v1.8.0：版心宽度 narrow | normal | wide
+    readerWidth: 'normal',
+    // v1.8.0：默认字体迁移标记，避免老用户每次启动都被改回内置字体
+    fontMigrated: false,
+    // v1.8.0：长时间阅读提醒（护眼/护耳）
+    readerBreak: { enabled: true, interval: 45 },
+    /*
+     * v1.8.0：书源书籍的追更与更新通知。
+     * follow: 是否追更；notify: 有新章节时是否提示；lastCheckAt: 上次检查时间
+     */
+    follow: { enabled: true, notify: true, checkOnLaunch: true },
     readerTheme: 'light',
     detailOpen: true,
     sidebarOpen: true,
@@ -40,6 +65,8 @@
       format: 'all',      // all | EPUB | TXT | PDF | NET | CBZ ...
       sortKey: 'relevance',
       sortDir: 'desc',
+      // v1.8.0：搜索历史，最多保留 12 条，仅存关键词不存结果
+      history: [],
     },
     // v1.6.0：搜索模块是否同时检索已导入书源（关闭后只查本地书架）
     onlineSearch: true,
@@ -57,6 +84,12 @@
       enabled: false, host: '', port: 465, secure: true,
       user: '', pass: '', to: '', fromName: 'Folio',
     },
+    /*
+     * v1.8.0：阅读 / 收听时长统计（首页看板用）。
+     * 按 "YYYY-MM-DD" 累加毫秒，只保留最近 400 天，避免索引无限膨胀。
+     * 分 kind 记录：read 阅读、listen 收听、comic 看漫画。
+     */
+    stats: { days: {}, lastPrune: 0 },
     // Z-Library：记住上次选中的镜像与邮箱，域名缓存避免每次重新探测
     zlib: { domain: '', email: '', domainCache: [], checkedAt: 0 },
   };
@@ -100,8 +133,22 @@
       state.settings = deepMerge(DEFAULT_SETTINGS, state.index.settings || {});
     }
     sanitizeWallpaper();
+    migrateFonts();
     state.ready = true;
     return state;
+  }
+
+  /**
+   * v1.8.0：老用户的默认字体迁移。
+   * 旧版本的默认值是 'serif'（系统衬线栈），各家平台字形差异很大。1.8.0 起
+   * 内嵌了思源黑体，默认改用它。这里只在「从没迁移过」且当前仍是 'serif'
+   * 时改一次并打标记，之后用户自己再选回衬线体不会被反复改回去。
+   */
+  function migrateFonts() {
+    const st = state.settings;
+    if (st.fontMigrated) return;
+    if (!st.readerFont || st.readerFont === 'serif') st.readerFont = 'noto';
+    st.fontMigrated = true;
   }
 
   /**
@@ -235,6 +282,62 @@
     save();
   }
 
+  /* ---- v1.8.0：阅读时长统计 ---- */
+
+  /** 今天的日期键（本地时区，避免跨时区把时长记到别人的"昨天"） */
+  function dayKey(ts) {
+    const d = new Date(ts || Date.now());
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  /**
+   * 记一次阅读/收听会话。
+   * kind: read | listen | comic；ms 为本次时长（毫秒）。
+   * 小于 5 秒的抖动直接丢弃，否则翻一下就记一笔会把统计撑虚。
+   */
+  function addReadingTime(kind, ms, ts) {
+    const dur = Math.round(Number(ms) || 0);
+    if (dur < 5000) return false;
+    const st = state.settings;
+    if (!st.stats || typeof st.stats !== 'object') st.stats = { days: {}, lastPrune: 0 };
+    if (!st.stats.days || typeof st.stats.days !== 'object') st.stats.days = {};
+    const key = dayKey(ts);
+    const cur = st.stats.days[key] || { read: 0, listen: 0, comic: 0 };
+    cur[kind] = (cur[kind] || 0) + dur;
+    st.stats.days[key] = cur;
+    pruneStats();
+    saveSettings();
+    return true;
+  }
+
+  /** 只保留最近 400 天，防止索引文件随年月无限增长 */
+  function pruneStats() {
+    const st = state.settings;
+    const days = (st.stats && st.stats.days) || {};
+    const keys = Object.keys(days).sort();
+    const keep = 400;
+    if (keys.length <= keep) return;
+    for (const k of keys.slice(0, keys.length - keep)) delete days[k];
+  }
+
+  /** 汇总某段区间内的时长：返回 {read, listen, comic, total} */
+  function sumReadingTime(fromTs, toTs) {
+    const days = (state.settings.stats && state.settings.stats.days) || {};
+    const from = dayKey(fromTs);
+    const to = dayKey(toTs);
+    const out = { read: 0, listen: 0, comic: 0, total: 0 };
+    for (const k of Object.keys(days)) {
+      if (k < from || k > to) continue;
+      const d = days[k] || {};
+      out.read += d.read || 0;
+      out.listen += d.listen || 0;
+      out.comic += d.comic || 0;
+    }
+    out.total = out.read + out.listen + out.comic;
+    return out;
+  }
+
   /* ---- 隐私空间 ---- */
   const PRIV_HASH_ITER = 120000;
 
@@ -361,6 +464,27 @@
     return out;
   }
 
+  /* ---- v1.8.0：搜索历史 ---- */
+  const SEARCH_HISTORY_MAX = 12;
+
+  /** 记一条搜索历史（去重、最近的排前面） */
+  function pushSearchHistory(kw) {
+    const q = String(kw || '').trim();
+    if (!q) return;
+    const cfg = state.settings.search;
+    if (!Array.isArray(cfg.history)) cfg.history = [];
+    const rest = cfg.history.filter((x) => x !== q);
+    rest.unshift(q);
+    cfg.history = rest.slice(0, SEARCH_HISTORY_MAX);
+    saveSettings();
+  }
+
+  /** 清空搜索历史 */
+  function clearSearchHistory() {
+    state.settings.search.history = [];
+    saveSettings();
+  }
+
   /** 统计当前书库中可用的年份与格式，供筛选下拉框动态生成 */
   function searchFacets() {
     const pool = state.index.books.filter((b) => !b.private);
@@ -388,6 +512,11 @@
     // 隐私内容永不进入书架 / 收藏 / 最近阅读
     if (state.view !== 'privacy') list = list.filter((b) => !b.private);
 
+    // v1.8.0：漫画独立成模块，书架 / 最近阅读 / 收藏 不再混入漫画
+    if (state.view !== 'comics' && state.view !== 'privacy') {
+      list = list.filter((b) => U.typeKey(b) !== 'comic');
+    }
+
     if (state.view === 'favorites') list = list.filter((b) => b.favorite);
     if (state.view === 'recent') list = list.filter((b) => b.lastReadAt);
     // 有声书模块：有声书（多轨）与单集音频都归入此处
@@ -397,6 +526,8 @@
         return k === 'audiobook' || k === 'audio';
       });
     }
+    // v1.8.0：漫画模块
+    if (state.view === 'comics') list = list.filter((b) => U.typeKey(b) === 'comic');
     if (state.shelfId) list = list.filter((b) => b.shelfId === state.shelfId);
 
     const ft = state.settings.filterType;
@@ -417,8 +548,15 @@
         (b.tags || []).some((x) => String(x).toLowerCase().includes(q)));
     }
 
-    // 搜索模块专属筛选：年份 / 语言 / 格式
-    if (state.view === 'search') list = applySearchFilters(list);
+    /*
+     * v1.8.0：搜索界面只呈现「搜出来的东西」。
+     * 未输入关键词时直接返回空列表——否则整个书库都会被当成「搜索结果」
+     * 铺在搜索页上，既不符合搜索模块的语义，也让用户误以为导入内容被检索到了。
+     */
+    if (state.view === 'search') {
+      if (!q) return [];
+      list = applySearchFilters(list);
+    }
 
     const isSearch = state.view === 'search';
     const key = isSearch ? state.settings.search.sortKey : state.settings.sortKey;
@@ -482,5 +620,7 @@
     unlockPrivacy, lockPrivacy, changePrivacyPassword, resetPrivacy, setPrivate, privateBooks,
     addShelf, renameShelf, removeShelf, moveBooks,
     filtered, searchFacets, langGroup, applySearchFilters,
+    pushSearchHistory, clearSearchHistory, SEARCH_HISTORY_MAX,
+    dayKey, addReadingTime, sumReadingTime,
   };
 })();

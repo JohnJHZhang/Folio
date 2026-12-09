@@ -1,7 +1,7 @@
 {
   "name": "folio",
   "productName": "Folio",
-  "version": "1.7.2",
+  "version": "1.8.0",
   "description": "Folio — Apple 风格跨平台阅读客户端 (macOS / Windows)",
   "author": "©JohnJHZhang",
   "license": "MIT",
@@ -35,6 +35,7 @@
       "preload.js",
       "lib/**/*",
       "src/**/*",
+      "assets/**/*",
       "package.json"
     ],
     "compression": "maximum",

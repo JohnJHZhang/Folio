@@ -1,0 +1,98 @@
+/* ==========================================================================
+   Folio — 内嵌开源 / 免费商用字体（v1.8.0）
+   --------------------------------------------------------------------------
+   这些字体随软件一起分发，不需要用户额外安装，也不依赖操作系统是否装了字体。
+   文件均为 woff2，放在 assets/fonts/，体积合计约 21 MB：
+
+     思源黑体        Noto Sans SC        SIL OFL 1.1
+     阿里巴巴普惠体2  Alibaba PuHuiTi 2  阿里巴巴普惠体许可（免费商用）
+     阿里妈妈数黑体   Alimama ShuHeiTi   阿里巴巴免费商用字体许可
+     鸿蒙 HarmonyOS  HarmonyOS Sans SC  华为免费商用许可
+     抖音美好体       Douyin Sans        抖音免费商用许可
+     IBM Plex Sans   IBM Plex Sans      SIL OFL 1.1
+
+   注意：数黑体、抖音美好体只发布了一个字重，因此把同一个文件同时声明为
+   400 与 700，避免正文加粗时浏览器去合成假粗体（糊成一片）。
+   ========================================================================== */
+
+/* ---------- 思源黑体 ---------- */
+@font-face {
+  font-family: "Folio Noto Sans SC";
+  src: url("../../assets/fonts/NotoSansSC-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Folio Noto Sans SC";
+  src: url("../../assets/fonts/NotoSansSC-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---------- 阿里巴巴普惠体 2.0 ---------- */
+@font-face {
+  font-family: "Folio PuHuiTi 2";
+  src: url("../../assets/fonts/AlibabaPuHuiTi2-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Folio PuHuiTi 2";
+  src: url("../../assets/fonts/AlibabaPuHuiTi2-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---------- 阿里妈妈数黑体（仅一个字重，兼作正文与粗体） ---------- */
+@font-face {
+  font-family: "Folio ShuHeiTi";
+  src: url("../../assets/fonts/AlimamaShuHeiTi-Bold.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---------- 鸿蒙 HarmonyOS Sans SC ---------- */
+@font-face {
+  font-family: "Folio HarmonyOS Sans";
+  src: url("../../assets/fonts/HarmonyOSSansSC-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Folio HarmonyOS Sans";
+  src: url("../../assets/fonts/HarmonyOSSansSC-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---------- 抖音美好体（仅 Bold，兼作正文） ---------- */
+@font-face {
+  font-family: "Folio Douyin Sans";
+  src: url("../../assets/fonts/DouyinSans-Bold.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---------- IBM Plex Sans ---------- */
+@font-face {
+  font-family: "Folio IBM Plex Sans";
+  src: url("../../assets/fonts/IBMPlexSans-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Folio IBM Plex Sans";
+  src: url("../../assets/fonts/IBMPlexSans-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}

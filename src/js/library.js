@@ -37,6 +37,107 @@
     return `<span class="badge-type">${esc(item.format || t('type.' + k)).slice(0, 6)}</span>`;
   }
 
+  /* ---------------- v1.8.0：视图列宽 ---------------- */
+
+  /** 某视图的列宽表（带默认值兜底，避免旧索引缺字段时报错） */
+  function colW(view, key, fallback) {
+    const all = S.state.settings.colWidths || {};
+    const v = all[view] || {};
+    const n = Number(v[key]);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  }
+
+  /** 写回列宽并持久化 */
+  function setColW(view, key, px) {
+    const st = S.state.settings;
+    if (!st.colWidths || typeof st.colWidths !== 'object') st.colWidths = {};
+    if (!st.colWidths[view] || typeof st.colWidths[view] !== 'object') st.colWidths[view] = {};
+    st.colWidths[view][key] = Math.round(px);
+    S.saveSettings();
+  }
+
+  /**
+   * 给一个「列宽手柄」绑定拖拽。
+   * host 是被拖的那一列的起点，取它的下一个兄弟元素的宽度来调整：
+   * 这样表格里拖动表头分隔线时，改的是左侧那列的宽度，符合直觉。
+   */
+  function bindColResize(handle, opts) {
+    handle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startW = opts.get();
+      const min = opts.min || 56;
+      const max = opts.max || 720;
+      document.body.classList.add('col-resizing');
+      const move = (ev) => {
+        const w = Math.min(max, Math.max(min, startW + (ev.clientX - startX)));
+        opts.set(w);
+      };
+      const up = () => {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        document.body.classList.remove('col-resizing');
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    });
+    // 双击手柄恢复默认
+    handle.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (opts.reset) opts.reset();
+    });
+  }
+
+  /** 重建一个视图（拖拽结束后刷新，让宽度立刻生效） */
+  function rerender() { LIB.render(); }
+
+  /**
+   * 把容器内所有 [data-grip] 手柄按 spec 绑好拖拽。
+   * 拖动时只改 CSS 变量（即时反馈），松手才落盘并重渲染，
+   * 避免每移动 1px 就重建整张列表。
+   */
+  function bindColGrips(root, view, spec) {
+    const varMap = { prog: '--lw-prog', act: '--lw-act', author: '--lw-author', words: '--lw-words' };
+    U.$$('[data-grip]', root).forEach((h) => {
+      const key = h.dataset.grip;
+      const item = spec.find((x) => x.key === key);
+      if (!item) return;
+      h.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startW = item.get();
+        document.body.classList.add('col-resizing');
+        const move = (ev) => {
+          const w = Math.min(item.max, Math.max(item.min, startW + (ev.clientX - startX)));
+          const cssVar = varMap[key];
+          if (cssVar) root.style.setProperty(cssVar, w + 'px');
+          root.__pending = root.__pending || {};
+          root.__pending[key] = w;
+        };
+        const up = () => {
+          document.removeEventListener('mousemove', move);
+          document.removeEventListener('mouseup', up);
+          document.body.classList.remove('col-resizing');
+          const pend = root.__pending || {};
+          for (const k of Object.keys(pend)) setColW(view, k, pend[k]);
+          if (Object.keys(pend).length) rerender();
+        };
+        document.addEventListener('mousemove', move);
+        document.addEventListener('mouseup', up);
+      });
+      // 双击恢复该列默认宽度
+      h.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setColW(view, key, item.def);
+        rerender();
+      });
+    });
+  }
+
   /* ---------------- 网格 ---------------- */
   function renderGrid(list) {
     const wrap = el('div', 'grid');
@@ -64,6 +165,12 @@
   /* ---------------- 列表 ---------------- */
   function renderList(list) {
     const wrap = el('div', 'list');
+    const wProg = colW('list', 'prog', 74);
+    const wAct = colW('list', 'act', 64);
+    // 列宽通过 CSS 变量下发，行样式统一引用，避免逐行写死
+    wrap.style.setProperty('--lw-prog', wProg + 'px');
+    wrap.style.setProperty('--lw-act', wAct + 'px');
+    wrap.classList.add('has-resizer');
     for (const b of list) {
       const prog = Math.round((b.progress || 0) * 100);
       const r = el('div', 'list-row' + (S.state.selection.has(b.id) ? ' picked' : ''));
@@ -79,7 +186,9 @@
             ${b.sizeLabel ? `<span>${esc(b.sizeLabel)}</span>` : ''}
             <span>${esc(b.format || '')}</span></div>
         </div>
+        <span class="col-grip" data-grip="prog" title="${esc(t('tool.colResize'))}"></span>
         <div class="col-prog"><div class="prog-ring">${prog > 0 ? prog + '%' : '—'}</div></div>
+        <span class="col-grip" data-grip="act" title="${esc(t('tool.colResize'))}"></span>
         <div class="col-act">
           <button class="icon-btn sm-act" data-act="fav" title="${t(b.favorite ? 'detail.unfavorite' : 'detail.favorite')}">
             ${b.favorite ? ICON.star : ICON.starOutline}</button>
@@ -87,12 +196,18 @@
         </div>`;
       wrap.appendChild(r);
     }
+    bindColGrips(wrap, 'list', [
+      { key: 'prog', get: () => colW('list', 'prog', 74), min: 48, max: 220, def: 74 },
+      { key: 'act', get: () => colW('list', 'act', 64), min: 44, max: 200, def: 64 },
+    ]);
     return wrap;
   }
 
   /* ---------------- 紧凑 ---------------- */
   function renderCompact(list) {
     const wrap = el('div', 'compact');
+    wrap.style.setProperty('--lw-author', colW('compact', 'author', 120) + 'px');
+    wrap.style.setProperty('--lw-words', colW('compact', 'words', 64) + 'px');
     for (const b of list) {
       const prog = Math.round((b.progress || 0) * 100);
       const r = el('div', 'crow' + (S.state.selection.has(b.id) ? ' picked' : ''));
@@ -100,11 +215,17 @@
       r.innerHTML = `
         ${prog > 0 ? '<span class="cdot"></span>' : '<span class="cdot" style="opacity:0"></span>'}
         <span class="ct">${esc(b.title)}</span>
+        <span class="col-grip" data-grip="author" title="${esc(t('tool.colResize'))}"></span>
         <span class="ca">${esc(b.author || '—')}</span>
+        <span class="col-grip" data-grip="words" title="${esc(t('tool.colResize'))}"></span>
         <span class="cs">${b.type === 'comic' && b.comic && b.comic.pageCount ? fmtNum(b.comic.pageCount) : b.words ? fmtNum(b.words) : '—'}</span>
         <span class="cs">${prog > 0 ? prog + '%' : '—'}</span>`;
       wrap.appendChild(r);
     }
+    bindColGrips(wrap, 'compact', [
+      { key: 'author', get: () => colW('compact', 'author', 120), min: 60, max: 320, def: 120 },
+      { key: 'words', get: () => colW('compact', 'words', 64), min: 44, max: 200, def: 64 },
+    ]);
     return wrap;
   }
 
@@ -115,10 +236,24 @@
     const sd = S.state.settings.sortDir;
     const th = (key, label, align) => {
       const sorted = sk === key;
+      // v1.8.0：手柄内嵌在 th 内，拖动改的是「本列」宽度
       return `<th data-sort="${key}" class="${sorted ? 'sorted' : ''}" ${align ? 'style="text-align:right"' : ''}>
-        ${esc(label)}${sorted ? `<span class="arw">${sd === 'asc' ? '▲' : '▼'}</span>` : ''}</th>`;
+        <span class="th-lab">${esc(label)}${sorted ? `<span class="arw">${sd === 'asc' ? '▲' : '▼'}</span>` : ''}</span>
+        <span class="th-grip" data-grip="${key}" title="${esc(t('tool.colResize'))}"></span></th>`;
     };
-    wrap.innerHTML = `<table class="tbl"><thead><tr>
+    // v1.8.0：表格列宽用 colgroup 下发，标题列自适应剩余宽度
+    const cw = (k, d) => colW('table', k, d);
+    const wTitle = cw('title', 0);
+    wrap.innerHTML = `<table class="tbl">
+      <colgroup>
+        <col${wTitle ? ` style="width:${wTitle}px"` : ''}>
+        <col style="width:${cw('author', 130)}px">
+        <col style="width:${cw('words', 88)}px">
+        <col style="width:${cw('progress', 84)}px">
+        <col style="width:${cw('size', 92)}px">
+        <col style="width:${cw('added', 128)}px">
+      </colgroup>
+      <thead><tr>
       ${th('title', t('tool.sort.title'))}
       ${th('author', t('tool.sort.author'))}
       ${th('words', t('tool.sort.words'), 1)}
@@ -142,6 +277,40 @@
         <td style="color:var(--text-3);font-size:11px">${fmtDate(b.addedAt).slice(0, 16)}</td>`;
       tb.appendChild(tr);
     }
+    // 表格列宽：拖动表头分隔线，改的是左侧那列
+    U.$$('.th-grip', wrap).forEach((h) => {
+      const key = h.dataset.grip;
+      const def = { title: 220, author: 130, words: 88, progress: 84, size: 92, added: 128 }[key];
+      const cur = () => colW('table', key, def);
+      h.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startW = cur();
+        const cols = U.$$('colgroup col', wrap);
+        const idx = ['title', 'author', 'words', 'progress', 'size', 'added'].indexOf(key);
+        document.body.classList.add('col-resizing');
+        const move = (ev) => {
+          const w = Math.min(720, Math.max(56, startW + (ev.clientX - startX)));
+          if (cols[idx]) cols[idx].style.width = w + 'px';
+          h.__w = w;
+        };
+        const up = () => {
+          document.removeEventListener('mousemove', move);
+          document.removeEventListener('mouseup', up);
+          document.body.classList.remove('col-resizing');
+          if (h.__w) { setColW('table', key, h.__w); rerender(); }
+        };
+        document.addEventListener('mousemove', move);
+        document.addEventListener('mouseup', up);
+      });
+      h.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setColW('table', key, def);
+        rerender();
+      });
+    });
     return wrap;
   }
 
@@ -159,12 +328,31 @@
       if (b0) b0.addEventListener('click', () => LIB.importFiles('audiobook'));
       return wrap;
     }
-    // 搜索模块未输入关键词时给出引导，而不是"筛选无结果"
+    // v1.8.0：漫画模块自身为空时给出导入引导
+    if (view === 'comics' && moduleIsEmpty(view)) {
+      wrap.innerHTML = `
+        <div class="art">${ICON.comic || ICON.image}</div>
+        <h3>${esc(t('comic.empty'))}</h3>
+        <p>${esc(t('comic.emptyDesc'))}</p>
+        <button class="btn primary lg" id="emptyImport">${ICON.down}${esc(t('menu.importComic'))}</button>`;
+      const bc = wrap.querySelector('#emptyImport');
+      if (bc) bc.addEventListener('click', () => LIB.importFiles('comic'));
+      return wrap;
+    }
+    // 搜索模块未输入关键词时给出引导，而不是把书库当成搜索结果列出来
     if (view === 'search' && !S.state.query) {
       wrap.innerHTML = `
         <div class="art">${ICON.search}</div>
         <h3>${esc(t('nav.search'))}</h3>
         <p>${esc(t('search.hint'))}</p>`;
+      return wrap;
+    }
+    // v1.8.0：搜了但没命中时的专属文案
+    if (view === 'search' && S.state.query) {
+      wrap.innerHTML = `
+        <div class="art">${ICON.search}</div>
+        <h3>${esc(t('search.noHit'))}</h3>
+        <p>${esc(t('search.noHitDesc', { q: S.state.query }))}</p>`;
       return wrap;
     }
     const hasQuery = !!S.state.query || filtered;
@@ -187,14 +375,16 @@
         return k === 'audiobook' || k === 'audio';
       });
     }
+    // v1.8.0：漫画模块同理
+    if (view === 'comics') return !pool.some((b) => U.typeKey(b) === 'comic');
     return false;
   }
 
   LIB.render = function () {
     const list = S.filtered();
     const view = S.state.view;
-    // 三个书架类视图共用一套渲染逻辑，只换落点容器
-    const body = view === 'search' ? $('#searchBody') : $('#libBody');
+    // 书架类视图共用一套渲染逻辑，只换落点容器
+    const body = listBody();
     if (!body) return;
     body.innerHTML = '';
 
@@ -203,6 +393,7 @@
     if (view === 'favorites') title = t('nav.favorites');
     else if (view === 'recent') title = t('nav.recent');
     else if (view === 'audiobooks') title = t('nav.audiobooks');
+    else if (view === 'comics') title = t('nav.comics');
     else if (view === 'search') title = t('nav.search');
     if (S.state.shelfId) {
       const sh = S.shelves().find((s) => s.id === S.state.shelfId);
@@ -284,9 +475,11 @@
     });
   }
 
-  /** 当前列表容器：搜索模块用 #searchBody，其余书架类视图用 #libBody */
+  /** 当前列表容器：搜索用 #searchBody，漫画用 #cmBody，其余书架类视图用 #libBody */
   function listBody() {
-    return S.state.view === 'search' ? $('#searchBody') : $('#libBody');
+    if (S.state.view === 'search') return $('#searchBody');
+    if (S.state.view === 'comics') return $('#cmBody');
+    return $('#libBody');
   }
 
   LIB.syncSelection = function () {
@@ -532,6 +725,7 @@
         <button class="icon-btn" id="dFav" style="width:34px;height:34px" title="${esc(t(b.favorite ? 'detail.unfavorite' : 'detail.favorite'))}">
           ${b.favorite ? ICON.star : ICON.starOutline}</button>
       </div>
+      ${netActions(b, prog)}
       <div class="d-progress">
         <div class="lab"><span data-i18n="detail.progress">${esc(t('detail.progress'))}</span><span>${prog}%</span></div>
         <div class="bar"><i style="width:${prog}%"></i></div>
@@ -557,7 +751,72 @@
     if (rv) rv.addEventListener('click', () => window.folio.showItem(b.origin));
     const ex = $('#dExport', box);
     if (ex) ex.addEventListener('click', () => LIB.exportBook(b));
+
+    /* v1.8.0：追更 / 通知 / 检查更新 / 下载 */
+    const dfT = $('#dfToggle', box);
+    if (dfT) dfT.addEventListener('click', () => {
+      b.follow = !b.follow;
+      S.upsertBook({ id: b.id, follow: b.follow });
+      dfT.classList.toggle('on', b.follow);
+      UI.toast(t(b.follow ? 'follow.nowOn' : 'follow.nowOff', { name: b.title }));
+      LIB.renderDetail();
+    });
+    const dfN = $('#dfNotify', box);
+    if (dfN) dfN.addEventListener('click', () => {
+      b.followNotify = !(b.followNotify !== false);
+      S.upsertBook({ id: b.id, followNotify: b.followNotify });
+      dfN.classList.toggle('on', b.followNotify);
+      UI.toast(t(b.followNotify ? 'follow.notifyOn' : 'follow.notifyOff'));
+    });
+    const dfC = $('#dfCheck', box);
+    if (dfC) dfC.addEventListener('click', () => LIB.checkUpdate(b.id, dfC));
+    const dfD = $('#dfDownload', box);
+    if (dfD && !dfD.disabled) dfD.addEventListener('click', () => LIB.downloadNet(b.id, dfD));
   };
+
+  /**
+   * v1.8.0：书源作品的追更 / 更新通知 / 下载。
+   * 仅对"从书源搜索添加"的条目显示——本地导入的文件没有更新一说。
+   */
+  function netActions(b, prog) {
+    const fromSource = !!(b.sourceUrl || b.link) && (b.format === 'NET' || b.sourceName);
+    if (!fromSource) return '';
+    const f = S.state.settings.follow || {};
+    const following = !!b.follow;
+    const canDownload = b.type === 'book' && !!b.link;
+    const done = prog >= 99;
+    return `
+      <div class="d-follow">
+        <div class="df-head">
+          <span class="df-t">${esc(t('follow.title'))}</span>
+          <span class="chip ${following ? 'accent' : ''}">${esc(t(following ? 'follow.on' : 'follow.off'))}</span>
+        </div>
+        <div class="df-rows">
+          <div class="df-row">
+            <div class="lab">
+              <div class="t">${esc(t('follow.watch'))}</div>
+              <div class="d">${esc(t('follow.watchDesc'))}</div>
+            </div>
+            <div class="switch${following ? ' on' : ''}" id="dfToggle"></div>
+          </div>
+          <div class="df-row">
+            <div class="lab">
+              <div class="t">${esc(t('follow.notify'))}</div>
+              <div class="d">${esc(t('follow.notifyDesc'))}</div>
+            </div>
+            <div class="switch${b.followNotify !== false && f.notify ? ' on' : ''}" id="dfNotify"></div>
+          </div>
+        </div>
+        <div class="df-meta" id="dfMeta">
+          ${esc(b.lastCheckAt ? t('follow.lastCheck', { time: fmtDate(b.lastCheckAt) }) : t('follow.never'))}
+          ${b.updates ? ` · ${esc(t('follow.updatesN', { n: b.updates }))}` : ''}
+        </div>
+        <div class="df-acts">
+          <button class="btn ghost sm" id="dfCheck">${ICON.wand || ICON.globe}${esc(t('follow.check'))}</button>
+          <button class="btn ghost sm" id="dfDownload" ${canDownload ? '' : 'disabled'}>${ICON.down}${esc(done ? t('follow.redownload') : t('follow.download'))}</button>
+        </div>
+      </div>`;
+  }
 
   LIB.toggleDetail = function (force) {
     const open = force != null ? force : !S.state.settings.detailOpen;
@@ -565,6 +824,98 @@
     $('#detail').classList.toggle('hidden', !open);
     $('#btnDetail').classList.toggle('on', open);
     S.saveSettings();
+  };
+
+  /**
+   * v1.8.0：检查某本书是否有更新（重新拉目录，比对章节数）。
+   * 有新增就把差值记到 b.updates 上，追更开关打开时给出提示。
+   */
+  LIB.checkUpdate = async function (id, btn) {
+    const b = S.findBook(id);
+    if (!b) return;
+    const src = (SRC.sources() || []).find((x) => x.id === b.sourceId)
+      || (SRC.sources() || []).find((x) => x.name === b.sourceName);
+    if (!src || !b.link) {
+      UI.toast(t('follow.noSource'), 'err');
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.dataset.old = btn.innerHTML; btn.innerHTML = `<span class="spinner"></span>${esc(t('follow.checking'))}`; }
+    try {
+      const toc = await window.folio.sourceToc(src, b.link);
+      if (!toc.ok) throw new Error(toc.error || 'toc failed');
+      const list = (toc.data && (toc.data.chapters || toc.data.list)) || [];
+      const total = list.length;
+      const known = Number(b.chapters) || 0;
+      const delta = Math.max(0, total - known);
+      const patch = { id, lastCheckAt: Date.now(), chapters: total || known };
+      if (delta > 0) {
+        patch.updates = (Number(b.updates) || 0) + delta;
+        patch.newChapters = delta;
+      } else {
+        patch.updates = b.updates || 0;
+      }
+      S.upsertBook(patch);
+      const nb = S.findBook(id);
+      if (delta > 0) {
+        if (nb.follow !== false && nb.followNotify !== false
+          && (S.state.settings.follow || {}).notify) {
+          UI.toast(t('follow.newChapters', { name: b.title, n: delta }));
+        } else {
+          UI.toast(t('follow.foundNew', { n: delta }));
+        }
+      } else {
+        UI.toast(t('follow.uptodate', { name: b.title }));
+      }
+      LIB.renderDetail();
+    } catch (e) {
+      UI.toast(t('follow.checkFail', { msg: String(e.message || e).slice(0, 50) }), 'err');
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = btn.dataset.old || esc(t('follow.check')); }
+    }
+  };
+
+  /** v1.8.0：从书源下载 / 追加更新后的章节 */
+  LIB.downloadNet = async function (id, btn) {
+    const b = S.findBook(id);
+    if (!b || !b.link) return;
+    const src = (SRC.sources() || []).find((x) => x.id === b.sourceId)
+      || (SRC.sources() || []).find((x) => x.name === b.sourceName);
+    if (!src) { UI.toast(t('follow.noSource'), 'err'); return; }
+    if (btn) { btn.disabled = true; btn.dataset.old = btn.innerHTML; btn.innerHTML = `<span class="spinner"></span>${esc(t('follow.downloading'))}`; }
+    try {
+      const toc = await window.folio.sourceToc(src, b.link);
+      if (!toc.ok) throw new Error(toc.error || 'toc failed');
+      const chapters = (toc.data && (toc.data.chapters || toc.data.list)) || [];
+      if (!chapters.length) throw new Error(t('follow.noChapters'));
+      const r = await window.folio.downloadBook({
+        source: src,
+        book: { title: b.title, author: b.author, cover: b.coverUrl, link: b.link, sourceUrl: b.sourceUrl },
+        chapters,
+        concurrency: (S.state.settings.download || {}).concurrency || 4,
+      });
+      if (!r.ok) throw new Error(r.error || 'download failed');
+      const nb = r.data && r.data.book ? r.data.book : null;
+      // 复用原有条目 id，保持书架位置与阅读进度不变
+      S.upsertBook(Object.assign({}, nb || {}, {
+        id,
+        shelfId: b.shelfId,
+        favorite: b.favorite,
+        progress: b.progress,
+        lastChapter: b.lastChapter,
+        follow: b.follow,
+        followNotify: b.followNotify,
+        updates: 0,
+        addedAt: b.addedAt,
+        lastReadAt: b.lastReadAt,
+      }));
+      UI.toast(t('follow.downloaded', { name: b.title }));
+      LIB.render();
+      LIB.renderDetail();
+    } catch (e) {
+      UI.toast(t('follow.downloadFail', { msg: String(e.message || e).slice(0, 50) }), 'err');
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = btn.dataset.old || esc(t('follow.download')); }
+    }
   };
 
   LIB.exportBook = async function (b) {
@@ -592,6 +943,31 @@
       : t('search.hint');
     const clr = $('#searchClear');
     if (clr) clr.classList.toggle('hide', !S.state.query);
+    LIB.renderSearchHistory();
+  };
+
+  /** v1.8.0：渲染搜索历史（未输入关键词时才显示） */
+  LIB.renderSearchHistory = function () {
+    const box = $('#searchHistory');
+    const chips = $('#shChips');
+    if (!box || !chips) return;
+    const hist = (S.state.settings.search.history || []);
+    const show = !!hist.length && !S.state.query;
+    box.classList.toggle('hide', !show);
+    if (!show) { chips.innerHTML = ''; return; }
+    chips.innerHTML = hist.map((kw) =>
+      `<button class="sh-chip" data-kw="${esc(kw)}">${esc(kw)}</button>`).join('');
+    U.$$('.sh-chip', chips).forEach((b) => b.addEventListener('click', () => {
+      const kw = b.dataset.kw;
+      const inp = $('#searchInput');
+      if (inp) inp.value = kw;
+      S.state.query = kw;
+      S.pushSearchHistory(kw);
+      LIB.render();
+      LIB.renderSearchMeta();
+      LIB.renderSearchHistory();
+      if (SRC.onQueryChange) SRC.onQueryChange(kw);
+    }));
   };
 
   /** 清空搜索词，回到未输入状态 */
@@ -601,6 +977,7 @@
     if (inp) inp.value = '';
     LIB.render();
     LIB.renderSearchMeta();
+    LIB.renderSearchHistory();
     if (SRC.clearOnline) SRC.clearOnline();
     if (inp) inp.focus();
   };
@@ -746,14 +1123,15 @@
         ? [{ name: '有声书音频', extensions: ['mp3', 'm4a', 'm4b', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff'] }]
         : kind === 'comic'
           ? [{ name: '漫画', extensions: ['cbz', 'zip', 'pdf', 'cbt'] }]
-          : [{ name: '文本与电子书', extensions: ['epub', 'txt', 'md', 'markdown', 'text', 'log', 'htm', 'html', 'rtf'] }];
+          : [{ name: '文本与电子书', extensions: ['epub', 'mobi', 'azw3', 'azw', 'txt', 'md', 'markdown', 'text', 'log', 'htm', 'html', 'rtf'] }];
     const files = await window.folio.pickFiles({ title: t('tool.import'), filters });
     if (!files || !files.length) return;
     await LIB.importPaths(files, kind);
   };
 
   const COMIC_EXT = ['cbz', 'pdf', 'cbt', 'zip'];
-  const BOOK_EXT = ['epub', 'txt', 'md', 'markdown', 'text', 'log', 'htm', 'html'];
+  /* v1.8.0：新增 mobi / azw3 / azw —— 三者同为 PalmDOC 容器，走 lib/mobi.js */
+  const BOOK_EXT = ['epub', 'mobi', 'azw3', 'azw', 'txt', 'md', 'markdown', 'text', 'log', 'htm', 'html'];
   const AUDIO_EXT = ['mp3', 'm4a', 'wav', 'aac', 'flac', 'ogg', 'opus'];
   const ABOOK_EXT = ['mp3', 'm4a', 'm4b', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff'];
 

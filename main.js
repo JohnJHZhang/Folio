@@ -11,6 +11,7 @@ const { Readable } = require('stream');
 
 const store = require('./lib/store');
 const epub = require('./lib/epub');
+const mobi = require('./lib/mobi');
 const textlib = require('./lib/text');
 const engine = require('./lib/source-engine');
 const webdav = require('./lib/webdav');
@@ -306,6 +307,45 @@ function registerIpc() {
           language: parsed.language,
           year: parsed.year || 0,
           intro: parsed.description,
+          cover, coverUrl,
+          chapters: parsed.chapters.length,
+          words: textlib.countWords(parsed.chapters.map((c) => c.text).join('')),
+          bytes: st.size,
+          sizeLabel: sizeMB + ' MB',
+          importedAt: Date.now(),
+          addedAt: Date.now(),
+          origin: filePath,
+          progress: 0,
+          lastChapter: 0,
+          favorite: false,
+          shelfId: null,
+          tags: [],
+        },
+        chapters: parsed.chapters.map((c, i) => ({ index: i, title: c.title })),
+      };
+    }
+
+    /* v1.8.0：MOBI / AZW3 / AZW —— PalmDOC 容器，自研解析（lib/mobi.js） */
+    if (ext === '.mobi' || ext === '.azw3' || ext === '.azw') {
+      const parsed = mobi.parseMobi(fs.readFileSync(filePath));
+      const bookId = id;
+      store.saveBookText(bookId, parsed.chapters);
+      let cover = '', coverUrl = '';
+      if (parsed.cover) {
+        cover = store.saveCover(bookId, parsed.cover.buffer, parsed.cover.ext);
+        coverUrl = store.coverUrl(cover);
+      }
+      return {
+        book: {
+          id: bookId,
+          type: 'book',
+          format: ext === '.mobi' ? 'MOBI' : 'AZW3',
+          title: parsed.title || base,
+          author: parsed.author,
+          publisher: parsed.publisher,
+          language: parsed.language,
+          year: parsed.year || 0,
+          intro: parsed.intro,
           cover, coverUrl,
           chapters: parsed.chapters.length,
           words: textlib.countWords(parsed.chapters.map((c) => c.text).join('')),

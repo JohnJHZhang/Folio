@@ -6,6 +6,8 @@
         content="default-src 'self'; img-src 'self' data: blob: folio-file: https:; media-src 'self' data: blob: folio-file:; font-src 'self' data: folio-file:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' folio-file:;">
   <title>Folio</title>
   <link rel="stylesheet" href="css/app.css">
+  <!-- v1.8.0：内嵌开源 / 免费商用字体的 @font-face，随安装包一起分发 -->
+  <link rel="stylesheet" href="css/fonts.css">
 </head>
 <body>
 <div class="app" id="app">
@@ -23,15 +25,18 @@
   <div class="body">
     <!-- ============ 侧栏 ============ -->
     <aside class="sidebar" id="sidebar">
+      <!-- v1.8.0：左侧上方只显示软件名称，去掉原来的字母图标方块 -->
       <div class="brand">
-        <div class="logo">F</div>
-        <div>
-          <div class="name">Folio</div>
-          <div class="sub" data-i18n="app.tagline">阅读，是一种秩序</div>
-        </div>
+        <div class="name">Folio</div>
+        <div class="sub" data-i18n="app.tagline">阅读，是一种秩序</div>
       </div>
 
       <div class="nav-group">
+        <!-- v1.8.0：首页数据看板，置于搜索之上 -->
+        <div class="nav-item" data-view="home">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.6 12 4l8 6.6"/><path d="M6.2 9.4V19a1 1 0 0 0 1 1h9.6a1 1 0 0 0 1-1V9.4"/><path d="M10.2 20v-5.2h3.6V20"/></svg></span>
+          <span class="lbl" data-i18n="nav.home">首页</span>
+        </div>
         <div class="nav-item active" data-view="search">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="M16 16l4.2 4.2"/></svg></span>
           <span class="lbl" data-i18n="nav.search">搜索</span>
@@ -39,32 +44,31 @@
         <div class="nav-item" data-view="recent">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.8V12l3 1.9"/></svg></span>
           <span class="lbl" data-i18n="nav.recent">最近阅读</span>
-          <span class="badge" id="cntRecent">0</span>
         </div>
         <div class="nav-item" data-view="library">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H9v16H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 4h4v16H9z"/><path d="M13.6 4.6l3.3-.9a1.5 1.5 0 0 1 1.8 1.1l2.9 11.7a1.5 1.5 0 0 1-1.1 1.8l-3.3.9"/></svg></span>
           <span class="lbl" data-i18n="nav.library">书架</span>
-          <span class="badge" id="cntAll">0</span>
         </div>
         <div class="nav-item" data-view="audiobooks">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5v-1a8 8 0 0 1 16 0v1"/><rect x="2.6" y="13.2" width="4.2" height="7.2" rx="2.1"/><rect x="17.2" y="13.2" width="4.2" height="7.2" rx="2.1"/></svg></span>
           <span class="lbl" data-i18n="nav.audiobooks">有声书</span>
-          <span class="badge" id="cntAbook">0</span>
+        </div>
+        <!-- v1.8.0：新增漫画模块，导入的漫画归入此处 -->
+        <div class="nav-item" data-view="comics">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2"/><path d="M8.2 4.6v14.8"/><path d="M13.4 8.4h4.2M13.4 12h4.2M13.4 15.6h2.6"/></svg></span>
+          <span class="lbl" data-i18n="nav.comics">漫画</span>
         </div>
         <div class="nav-item" data-view="favorites">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.2l2.5 5.1 5.6.8-4.1 4 1 5.6-5-2.7-5 2.7 1-5.6-4.1-4 5.6-.8z"/></svg></span>
           <span class="lbl" data-i18n="nav.favorites">收藏</span>
-          <span class="badge" id="cntFav">0</span>
         </div>
         <div class="nav-item" data-view="privacy">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.6" y="10.2" width="14.8" height="9.6" rx="2.2"/><path d="M8.1 10.2V7.6a3.9 3.9 0 0 1 7.8 0v2.6"/><circle cx="12" cy="15" r="1.15"/></svg></span>
           <span class="lbl" data-i18n="nav.privacy">隐私空间</span>
-          <span class="badge" id="cntPrivacy">0</span>
         </div>
         <div class="nav-item" data-view="sources">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.2"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1M15.9 15.9L18 18M18 6l-2.1 2.1M8.1 15.9L6 18"/></svg></span>
           <span class="lbl" data-i18n="nav.sources">书源</span>
-          <span class="badge" id="cntSrc">0</span>
         </div>
         <div class="nav-item" data-view="settings">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.6"/><path d="M19.4 14.3a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5v.2a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg></span>
@@ -72,9 +76,10 @@
         </div>
       </div>
 
+      <!-- v1.8.0：分组不再是独立模块，这里的入口改为「当前模块内的分组筛选」 -->
       <div class="nav-header">
-        <span data-i18n="nav.shelves">分组书架</span>
-        <button class="add" id="btnNewShelf" title="新建书房">
+        <span data-i18n="nav.shelves">分组</span>
+        <button class="add" id="btnNewShelf" title="新建分组">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
         </button>
       </div>
@@ -145,6 +150,11 @@
       </header>
 
       <div class="content" id="content">
+        <!-- v1.8.0：首页数据看板 -->
+        <div class="view" id="view-home">
+          <div id="homeBody"></div>
+        </div>
+
         <!-- 书架视图 -->
         <div class="view on" id="view-library">
           <div class="section-head" id="libHead" style="display:none">
@@ -159,6 +169,11 @@
         <!-- 有声书视图 -->
         <div class="view" id="view-audiobooks">
           <div id="abBody"></div>
+        </div>
+
+        <!-- v1.8.0：漫画视图 -->
+        <div class="view" id="view-comics">
+          <div id="cmBody"></div>
         </div>
 
         <!-- 搜索视图 -->
@@ -196,6 +211,12 @@
               <button class="btn ghost sm" id="sfReset" data-i18n="search.reset">重置</button>
             </div>
             <div class="search-facet-line" id="searchFacets"></div>
+            <!-- v1.8.0：搜索历史，可点选与一键清空 -->
+            <div class="search-history hide" id="searchHistory">
+              <span class="sh-lbl" data-i18n="search.history">搜索历史</span>
+              <div class="sh-chips" id="shChips"></div>
+              <button class="btn ghost sm" id="shClear" data-i18n="search.historyClear">清空</button>
+            </div>
           </div>
           <!-- 书源在线检索开关：关闭后只查本地书架，避免每次输入都打网络 -->
           <div class="online-switch" id="onlineSwitch">
@@ -263,6 +284,103 @@
                   <div class="hc-t" data-i18n="src.hub.new">导入新书源</div>
                   <div class="hc-d" data-i18n="src.hub.newDesc">网址、本地 JSON 文件，或直接粘贴规则</div>
                 </div>
+              </div>
+              <!-- v1.8.0：Z-Library 与「其他平台导入」从设置挪到书源一级菜单 -->
+              <div class="hub-card" id="hubZlib">
+                <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H9v16H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 4h4v16H9z"/><path d="M13.6 4.6l3.3-.9a1.5 1.5 0 0 1 1.8 1.1l2.9 11.7a1.5 1.5 0 0 1-1.1 1.8l-3.3.9"/></svg></div>
+                <div class="hc-main">
+                  <div class="hc-t" data-i18n="zlib.title">Z-Library 账号</div>
+                  <div class="hc-d" data-i18n="src.hub.zlibDesc">检测镜像域名，登录后检索并下载</div>
+                </div>
+                <div class="hc-side"><span class="chip" id="hubZlibState"></span></div>
+              </div>
+              <div class="hub-card" id="hubPlatform">
+                <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.6" width="10" height="18.8" rx="2.2"/><path d="M10.6 5.4h2.8"/><circle cx="12" cy="18" r="0.9"/></svg></div>
+                <div class="hc-main">
+                  <div class="hc-t" data-i18n="import.title">其他平台导入</div>
+                  <div class="hc-d" data-i18n="src.hub.platformDesc">微信读书、喜马拉雅等平台扫码同步</div>
+                </div>
+              </div>
+            </div>
+            <!-- v1.8.0：Z-Library 与平台导入提到书源一级；点卡片展开 -->
+            <div id="srcHubPaneBox" style="margin-top:14px">
+              <div class="src-panel" id="srcPanelZlib">
+                <div class="section-head" style="margin:0 0 10px">
+                  <div>
+                    <h2 style="font-size:13.5px" data-i18n="zlib.title">Z-Library 账号</h2>
+                    <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="zlib.desc">先检测当前网络可用的镜像域名，选定后登录并检索下载。</p>
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center">
+                    <span class="chip" id="zlibState"></span>
+                    <button class="btn ghost sm" id="zlibDoctor" data-i18n="zlib.doctor">检测可用域名</button>
+                  </div>
+                </div>
+  
+                <div class="zb-wrap">
+                  <div class="zb-domains" id="zlibDomains"></div>
+  
+                  <details class="zb-details">
+                    <summary data-i18n="zlib.cmdHint">等效命令：</summary>
+                    <div class="zb-cmd" id="zlibCmd">zlib doctor
+    zlib login --domain &lt;检测结果&gt;
+    zlib tui</div>
+                  </details>
+  
+                  <div class="zb-form">
+                    <input class="text" id="zlibEmail" type="text" data-i18n-ph="zlib.email" placeholder="邮箱" autocomplete="off">
+                    <input class="text" id="zlibPass" type="password" data-i18n-ph="zlib.password" placeholder="密码" autocomplete="off">
+                    <div class="full" style="display:flex;gap:8px;align-items:center">
+                      <button class="btn primary sm" id="zlibLogin" data-i18n="zlib.login">登录</button>
+                      <button class="btn ghost sm hide" id="zlibLogout" data-i18n="zlib.logout">退出登录</button>
+                      <div class="tb-spacer"></div>
+                      <span class="chip" id="zlibDomainChip"></span>
+                    </div>
+                  </div>
+  
+                  <div class="src-search" style="margin-top:2px">
+                    <div class="head">
+                      <input id="zlibKw" type="text" data-i18n-ph="zlib.searchPlaceholder" placeholder="书名、作者或 ISBN">
+                      <button class="btn primary" id="zlibSearchBtn">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+                        <span data-i18n="zlib.search">搜索并下载</span>
+                      </button>
+                    </div>
+                    <div id="zlibResults"></div>
+                  </div>
+                </div>
+              </div>
+  
+              <!-- ============ v1.4.0 其他平台导入 ============ -->
+              <div class="src-panel" id="srcPanelImport">
+                <div class="section-head" style="margin:0 0 10px">
+                  <div>
+                    <h2 style="font-size:13.5px" data-i18n="import.title">其他平台导入</h2>
+                    <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="import.desc">通过扫码登录把其他平台的书籍或音频书目同步到本机；Kindle 支持 SMTP 推送。</p>
+                  </div>
+                </div>
+  
+                <div class="plat-grid" id="platGrid"></div>
+  
+                <!-- 扫码区 -->
+                <div class="qr-box hide" id="qrBox">
+                  <div class="qr-img" id="qrImg"></div>
+                  <div class="qr-side">
+                    <div class="qr-state" id="qrState"></div>
+                    <div class="qr-hint" id="qrHint" data-i18n="import.scanTip"></div>
+                    <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+                      <button class="btn ghost sm" id="qrRefresh" data-i18n="import.refreshQr">刷新二维码</button>
+                      <button class="btn ghost sm" id="qrCookieMode" data-i18n="import.cookieMode">改用 Cookie</button>
+                      <button class="btn ghost sm" id="platShelf" data-i18n="import.shelf">读取书架</button>
+                    </div>
+                    <div class="hide" id="cookieBox" style="margin-top:9px">
+                      <input class="text" id="platCookie" type="text" data-i18n-ph="import.cookieHint" placeholder="粘贴浏览器中的 Cookie" style="width:100%">
+                      <button class="btn sm" id="platCookieOk" style="margin-top:7px" data-i18n="import.useCookie">用 Cookie 登录</button>
+                    </div>
+                  </div>
+                </div>
+  
+                <div class="plat-shelf" id="platShelfBox"></div>
+  
               </div>
             </div>
           </div>
@@ -396,117 +514,6 @@
                     <div id="srcResults"></div>
                   </div>
   
-                  <!-- ============ v1.4.0 Z-Library 账号 ============ -->
-                  <div class="src-panel on" id="srcPanelZlib">
-                    <div class="section-head" style="margin:0 0 10px">
-                      <div>
-                        <h2 style="font-size:13.5px" data-i18n="zlib.title">Z-Library 账号</h2>
-                        <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="zlib.desc">先检测当前网络可用的镜像域名，选定后登录并检索下载。</p>
-                      </div>
-                      <div style="display:flex;gap:8px;align-items:center">
-                        <span class="chip" id="zlibState"></span>
-                        <button class="btn ghost sm" id="zlibDoctor" data-i18n="zlib.doctor">检测可用域名</button>
-                      </div>
-                    </div>
-  
-                    <div class="zb-wrap">
-                      <div class="zb-domains" id="zlibDomains"></div>
-  
-                      <details class="zb-details">
-                        <summary data-i18n="zlib.cmdHint">等效命令：</summary>
-                        <div class="zb-cmd" id="zlibCmd">zlib doctor
-        zlib login --domain &lt;检测结果&gt;
-        zlib tui</div>
-                      </details>
-  
-                      <div class="zb-form">
-                        <input class="text" id="zlibEmail" type="text" data-i18n-ph="zlib.email" placeholder="邮箱" autocomplete="off">
-                        <input class="text" id="zlibPass" type="password" data-i18n-ph="zlib.password" placeholder="密码" autocomplete="off">
-                        <div class="full" style="display:flex;gap:8px;align-items:center">
-                          <button class="btn primary sm" id="zlibLogin" data-i18n="zlib.login">登录</button>
-                          <button class="btn ghost sm hide" id="zlibLogout" data-i18n="zlib.logout">退出登录</button>
-                          <div class="tb-spacer"></div>
-                          <span class="chip" id="zlibDomainChip"></span>
-                        </div>
-                      </div>
-  
-                      <div class="src-search" style="margin-top:2px">
-                        <div class="head">
-                          <input id="zlibKw" type="text" data-i18n-ph="zlib.searchPlaceholder" placeholder="书名、作者或 ISBN">
-                          <button class="btn primary" id="zlibSearchBtn">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
-                            <span data-i18n="zlib.search">搜索并下载</span>
-                          </button>
-                        </div>
-                        <div id="zlibResults"></div>
-                      </div>
-                    </div>
-                  </div>
-  
-                  <!-- ============ v1.4.0 其他平台导入 ============ -->
-                  <div class="src-panel on" id="srcPanelImport">
-                    <div class="section-head" style="margin:0 0 10px">
-                      <div>
-                        <h2 style="font-size:13.5px" data-i18n="import.title">其他平台导入</h2>
-                        <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="import.desc">通过扫码登录把其他平台的书籍或音频书目同步到本机；Kindle 支持 SMTP 推送。</p>
-                      </div>
-                    </div>
-  
-                    <div class="plat-grid" id="platGrid"></div>
-  
-                    <!-- 扫码区 -->
-                    <div class="qr-box hide" id="qrBox">
-                      <div class="qr-img" id="qrImg"></div>
-                      <div class="qr-side">
-                        <div class="qr-state" id="qrState"></div>
-                        <div class="qr-hint" id="qrHint" data-i18n="import.scanTip"></div>
-                        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-                          <button class="btn ghost sm" id="qrRefresh" data-i18n="import.refreshQr">刷新二维码</button>
-                          <button class="btn ghost sm" id="qrCookieMode" data-i18n="import.cookieMode">改用 Cookie</button>
-                          <button class="btn ghost sm" id="platShelf" data-i18n="import.shelf">读取书架</button>
-                        </div>
-                        <div class="hide" id="cookieBox" style="margin-top:9px">
-                          <input class="text" id="platCookie" type="text" data-i18n-ph="import.cookieHint" placeholder="粘贴浏览器中的 Cookie" style="width:100%">
-                          <button class="btn sm" id="platCookieOk" style="margin-top:7px" data-i18n="import.useCookie">用 Cookie 登录</button>
-                        </div>
-                      </div>
-                    </div>
-  
-                    <div class="plat-shelf" id="platShelfBox"></div>
-  
-                    <!-- Kindle SMTP -->
-                    <div class="set-card" style="margin-top:14px">
-                      <div class="set-row" style="border-top:none">
-                        <div class="lab">
-                          <div class="t" data-i18n="import.kindle">Kindle 推送</div>
-                          <div class="d" data-i18n="import.kindleDesc">SMTP 配置与发送</div>
-                        </div>
-                        <div class="ctl"><div class="switch" id="kdEnabled"></div></div>
-                      </div>
-                      <div class="set-row" style="display:block;padding-top:4px">
-                        <div class="smtp-presets" id="kdPresets"></div>
-                        <div class="smtp-form">
-                          <input class="text" id="kdHost" type="text" data-i18n-ph="import.kindleServer" placeholder="smtp.qq.com">
-                          <input class="text" id="kdPort" type="number" placeholder="465">
-                          <input class="text" id="kdUser" type="text" data-i18n-ph="import.kindleUser" placeholder="you@kindle.com" autocomplete="off">
-                          <input class="text" id="kdPass" type="password" data-i18n-ph="import.kindlePass" placeholder="授权码" autocomplete="off">
-                          <input class="text full" id="kdTo" type="text" data-i18n-ph="import.kindleTo" placeholder="xxx@kindle.com" autocomplete="off">
-                          <input class="text full" id="kdFromName" type="text" data-i18n-ph="import.kindleFromName" placeholder="Folio">
-                          <label class="full" style="display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-2)">
-                            <input type="checkbox" id="kdSecure" checked>
-                            <span data-i18n="import.kindleSecure">使用 SSL/TLS（465）</span>
-                          </label>
-                        </div>
-                      </div>
-                      <div class="set-row">
-                        <div class="lab"><div class="d" id="kdState" data-i18n="import.sendHint">推送前会先把书籍正文打包为 TXT 附件，Kindle 网关一般要求 .txt / .epub。</div></div>
-                        <div class="ctl">
-                          <button class="btn ghost sm" id="kdVerify" data-i18n="import.verify">测试服务器</button>
-                          <button class="btn sm" id="kdSend" data-i18n="import.send">发送到 Kindle</button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
           </div>
         </div>
 
@@ -617,6 +624,11 @@
                   </div>
                 </div>
                 <div class="font-list" id="fontList"></div>
+                <!-- v1.8.0：内置字体的版权与许可说明，商用可放心使用 -->
+                <div class="font-lic" id="fontLic">
+                  <div class="fl-title" data-i18n="font.lic.title">内置字体许可</div>
+                  <div class="fl-body" data-i18n="font.lic.desc">以下字体随软件一同分发，均可免费商用：思源黑体（SIL OFL 1.1）、阿里巴巴普惠体 2.0（阿里巴巴免费商用许可）、阿里妈妈数黑体（阿里巴巴免费商用许可）、鸿蒙 HarmonyOS Sans（华为免费商用许可）、抖音美好体（抖音免费商用许可）、IBM Plex Sans（SIL OFL 1.1）。</div>
+                </div>
                 <div class="set-row">
                   <div class="lab"><div class="t" data-i18n="set.fontSize">正文字号</div></div>
                   <div class="ctl">
@@ -636,6 +648,27 @@
                   <div class="ctl">
                     <input type="range" id="marginRng" min="16" max="80" value="34">
                     <span class="rng-val" id="marginVal">34</span>
+                  </div>
+                </div>
+                <!-- v1.8.0：长时间阅读健康提醒 -->
+                <div class="set-row">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.breakRemind">长时间阅读提醒</div>
+                    <div class="d" data-i18n="set.breakRemindDesc">连续阅读或收听达到设定时长后弹窗提示休息，保护用眼与用耳。</div>
+                  </div>
+                  <div class="ctl"><div class="switch" id="brkSw"></div></div>
+                </div>
+                <div class="set-row">
+                  <div class="lab"><div class="t" data-i18n="set.breakInterval">提醒间隔</div></div>
+                  <div class="ctl">
+                    <select class="select" id="brkInterval">
+                      <option value="20">20</option>
+                      <option value="30">30</option>
+                      <option value="45">45</option>
+                      <option value="60">60</option>
+                      <option value="90">90</option>
+                    </select>
+                    <span class="rng-val" data-i18n="set.breakMin">分钟</span>
                   </div>
                 </div>
               </div>
@@ -840,12 +873,51 @@
               </div>
             </div>
 
+            <!-- v1.8.0：Kindle 推送从「其他平台导入」挪到设置 -->
+            <div class="set-group">
+              <div class="sg-head">
+                <h3 data-i18n="import.kindle">Kindle 推送</h3>
+                <p data-i18n="set.kindleDesc">通过 SMTP 把书籍推送到 Kindle 邮箱，可在阅读器里切换发送的书籍。</p>
+              </div>
+              <div class="set-card">
+                <div class="set-row" style="border-top:none">
+                  <div class="lab">
+                    <div class="t" data-i18n="set.kindleEnable">启用推送</div>
+                  <div class="d" data-i18n="import.kindleDesc">SMTP 配置与发送</div>
+                </div>
+                <div class="ctl"><div class="switch" id="kdEnabled"></div></div>
+              </div>
+              <div class="set-row" style="display:block;padding-top:4px">
+                <div class="smtp-presets" id="kdPresets"></div>
+                <div class="smtp-form">
+                  <input class="text" id="kdHost" type="text" data-i18n-ph="import.kindleServer" placeholder="smtp.qq.com">
+                  <input class="text" id="kdPort" type="number" placeholder="465">
+                  <input class="text" id="kdUser" type="text" data-i18n-ph="import.kindleUser" placeholder="you@kindle.com" autocomplete="off">
+                  <input class="text" id="kdPass" type="password" data-i18n-ph="import.kindlePass" placeholder="授权码" autocomplete="off">
+                  <input class="text full" id="kdTo" type="text" data-i18n-ph="import.kindleTo" placeholder="xxx@kindle.com" autocomplete="off">
+                  <input class="text full" id="kdFromName" type="text" data-i18n-ph="import.kindleFromName" placeholder="Folio">
+                  <label class="full" style="display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-2)">
+                    <input type="checkbox" id="kdSecure" checked>
+                    <span data-i18n="import.kindleSecure">使用 SSL/TLS（465）</span>
+                  </label>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="lab"><div class="d" id="kdState" data-i18n="import.sendHint">推送前会先把书籍正文打包为 TXT 附件，Kindle 网关一般要求 .txt / .epub。</div></div>
+                <div class="ctl">
+                  <button class="btn ghost sm" id="kdVerify" data-i18n="import.verify">测试服务器</button>
+                  <button class="btn sm" id="kdSend" data-i18n="import.send">发送到 Kindle</button>
+                </div>
+              </div>
+            </div>
+            </div>
+
             <!-- 关于 -->
             <div class="set-group">
               <h3 data-i18n="set.about">关于</h3>
               <div class="set-card">
                 <div class="about-card">
-                  <div class="about-logo">F</div>
+                  <div class="about-logo"><img src="../assets/logo-256.png" alt="Folio"></div>
                   <div class="about-name">Folio</div>
                   <div class="about-ver" id="aboutVer">v1.7.2</div>
                   <div class="about-desc" data-i18n="set.privacy">所有书籍与设置均保存在本机，不上传任何数据。</div>
@@ -909,6 +981,8 @@
     <span id="rdPos">—</span>
     <div class="bar"><i id="rdBarFill" style="width:0%"></i></div>
     <span class="pct" id="rdPct">0%</span>
+    <!-- v1.8.0：阅读界面补充更多信息（字数 / 本章进度 / 累计阅读时长） -->
+    <span class="rd-meta" id="rdMeta"></span>
     <button id="rdPrev" title="上一章">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 6l-6 6 6 6"/></svg>
     </button>
@@ -927,10 +1001,20 @@
     <input type="range" id="rdLh" min="150" max="240" value="186"><span class="v" id="rdLhV">1.86</span></div>
   <div class="p-row"><span class="n" data-i18n="reader.margin">页边距</span>
     <input type="range" id="rdPad" min="14" max="90" value="34"><span class="v" id="rdPadV">34</span></div>
+  <!-- v1.8.0：版心宽度三档，宽屏下不再被 680px 卡成窄条 -->
+  <div class="p-row"><span class="n" data-i18n="reader.width">版心宽度</span>
+    <div class="seg" id="rdWidthSeg" style="flex:1">
+      <button data-w="narrow" style="flex:1" data-i18n="reader.width.narrow">窄</button>
+      <button data-w="normal" class="on" style="flex:1" data-i18n="reader.width.normal">标准</button>
+      <button data-w="wide" style="flex:1" data-i18n="reader.width.wide">宽</button>
+    </div>
+  </div>
   <div class="p-sep"></div>
   <div class="p-title" data-i18n="reader.font">字体</div>
+  <!-- v1.8.0：内置开源字体，随安装包分发，排在系统字体之前 -->
+  <div class="seg rd-font-builtin" id="rdFontBuiltin" style="margin-bottom:8px;width:100%"></div>
   <div class="seg" id="rdFontSeg" style="margin-bottom:10px;width:100%">
-    <button data-f="serif" class="on" style="flex:1">Serif</button>
+    <button data-f="serif" style="flex:1">Serif</button>
     <button data-f="sans" style="flex:1">Sans</button>
     <button data-f="kai" style="flex:1">Kai</button>
   </div>
@@ -1081,10 +1165,14 @@
 <div id="toasts"></div>
 
 <script src="js/i18n.js"></script>
+<!-- v1.8.0：内置开源字体登记表，state / settings / reader 都要用 -->
+<script src="js/fonts.js"></script>
 <script src="js/icons.js"></script>
 <script src="js/util.js"></script>
 <script src="js/state.js"></script>
 <script src="js/library.js"></script>
+<script src="js/home.js"></script>
+<script src="js/rest.js"></script>
 <script src="js/reader.js"></script>
 <script src="js/comic.js"></script>
 <script src="js/audiobook.js"></script>

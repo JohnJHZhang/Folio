@@ -17,6 +17,15 @@
   };
   function resolveFont(key) {
     if (FONTS[key]) return FONTS[key];
+    /*
+     * v1.8.0：内置开源字体走 FOLIO_FONTS 的完整字体栈。
+     * 栈里内置字体在前、系统字体在后——内置字体缺字时会自动落到系统字体，
+     * 不会出现一个个方块。
+     */
+    if (window.FOLIO_FONTS) {
+      const st = FOLIO_FONTS.stack(key);
+      if (st) return st;
+    }
     const hit = RD.customFonts.find((f) => f.family === key);
     if (hit) return `"${hit.family}", var(--font-read)`;
     return FONTS.serif;
@@ -33,7 +42,12 @@
     page.style.setProperty('--rd-lh', (st.lineHeight / 100).toString());
     page.style.setProperty('--rd-pad', st.pageMargin + 'px');
     page.style.setProperty('--rd-font', resolveFont(st.readerFont));
-    page.style.setProperty('--rd-w', st.readerWide ? '100%' : '680px');
+    // v1.8.0：默认版心从 680 放宽到 820，宽屏模式给到 96%——
+    // 原来 680 在 27 寸屏上左右各留一大片空白，读起来像在看窄条。
+    const wideMode = st.readerWidth || (st.readerWide ? 'wide' : 'normal');
+    const wMap = { narrow: '640px', normal: '820px', wide: '96%' };
+    page.style.setProperty('--rd-w', wMap[wideMode] || '820px');
+    root.dataset.rdWidth = wideMode;
 
     $('#rdFs').value = st.fontSize;
     $('#rdFsV').textContent = st.fontSize;
@@ -41,14 +55,43 @@
     $('#rdLhV').textContent = (st.lineHeight / 100).toFixed(2);
     $('#rdPad').value = st.pageMargin;
     $('#rdPadV').textContent = st.pageMargin;
+    // v1.8.0：版心宽度三档的选中态回填
+    U.$$('#rdWidthSeg button').forEach((b) => b.classList.toggle('on', b.dataset.w === wideMode));
     U.$$('#rdFontSeg button').forEach((b) => b.classList.toggle('on', b.dataset.f === st.readerFont));
+    U.$$('#rdFontBuiltin button').forEach((b) => b.classList.toggle('on', b.dataset.f === st.readerFont));
     U.$$('#rdFontCustom button').forEach((b) => b.classList.toggle('on', b.dataset.f === st.readerFont));
     U.$$('#rdThemes .rd-theme-sw').forEach((b) => b.classList.toggle('on', b.dataset.rd === st.readerTheme));
+  }
+
+  /* v1.8.0：会话计时 —— 阅读界面里补上「已读时长 / 字数 / 本章进度」三类信息 */
+  let sessionStart = 0;
+  let sessionChars = 0;
+
+  function fmtDuration(ms) {
+    const min = Math.floor(ms / 60000);
+    if (min < 60) return `${Math.max(1, min)} 分钟`;
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
+  }
+
+  function renderMeta() {
+    const box = $('#rdMeta');
+    if (!box) return;
+    const b = S.state.activeBook;
+    if (!b) { box.textContent = ''; return; }
+    const parts = [];
+    const total = S.state.chapters.length || 0;
+    if (total) parts.push(`${total} 章`);
+    if (b.words) parts.push(`${U.fmtNum ? U.fmtNum(b.words) : b.words} 字`);
+    if (sessionStart) parts.push(`已读 ${fmtDuration(Date.now() - sessionStart)}`);
+    box.textContent = parts.join(' · ');
   }
 
   function updateProgress() {
     const b = S.state.activeBook;
     if (!b) return;
+    if (!sessionStart) sessionStart = Date.now();
     const total = S.state.chapters.length || 1;
     const sc = $('#rdScroll');
     const inChap = sc && sc.scrollHeight > sc.clientHeight
@@ -62,6 +105,16 @@
       ? `${S.state.chapterIndex + 1} / ${total}`
       : `${Math.round(inChap * 100)}%`;
     S.setProgress(b.id, frac, S.state.chapterIndex);
+    renderMeta();
+  }
+
+  /** v1.8.0：把本次会话时长写进统计，再清空计时器 */
+  function flushSession() {
+    if (sessionStart) {
+      const kind = (S.state.activeBook && S.state.activeBook.type === 'comic') ? 'comic' : 'read';
+      S.addReadingTime(kind, Date.now() - sessionStart);
+    }
+    sessionStart = 0;
   }
 
   RD.open = async function (id) {
@@ -128,6 +181,8 @@
     S.state.chapterIndex = clamp(b.lastChapter || 0, 0, Math.max(0, S.state.chapters.length - 1));
     renderToc();
     await RD.goChapter(S.state.chapterIndex, false);
+    // v1.8.0：进入阅读界面即开始累计久读提醒的时长
+    if (window.REST) REST.setActive('text', true);
   };
 
   function renderToc() {
@@ -163,6 +218,8 @@
   };
 
   RD.close = function () {
+    flushSession();
+    if (window.REST) REST.setActive('text', false);
     $('#reader').classList.remove('on');
     $('#rdPop').classList.remove('on');
     $('#rdToc').classList.remove('on');
@@ -212,9 +269,17 @@
     bind('rdLh', 'lineHeight', (v) => (v / 100).toFixed(2));
     bind('rdPad', 'pageMargin');
 
+    // v1.8.0：版心宽度切换（窄 / 标准 / 宽）
+    U.$$('#rdWidthSeg button').forEach((b) => b.addEventListener('click', () => {
+      st().readerWidth = b.dataset.w;
+      U.$$('#rdWidthSeg button').forEach((x) => x.classList.toggle('on', x === b));
+      applyStyle(); S.saveSettings();
+    }));
+
     U.$$('#rdFontSeg button').forEach((b) => b.addEventListener('click', () => {
       st().readerFont = b.dataset.f;
       U.$$('#rdFontSeg button').forEach((x) => x.classList.toggle('on', x === b));
+      U.$$('#rdFontBuiltin button').forEach((x) => x.classList.remove('on'));
       U.$$('#rdFontCustom button').forEach((x) => x.classList.remove('on'));
       applyStyle(); S.saveSettings();
     }));
@@ -241,6 +306,42 @@
       }
       if (e.key === 'ArrowLeft') RD.goChapter(S.state.chapterIndex - 1, true);
       if (e.key === 'ArrowRight') RD.goChapter(S.state.chapterIndex + 1, true);
+    });
+
+    /*
+     * v1.8.0：点击左右两侧翻页。
+     * 判定方式：把可视区按 26% / 48% / 26% 三段切，
+     * 落在左右两侧才翻页，中间留着让用户选字、拖选。
+     * 同时排除：点在按钮/目录/浮层上、有文字选区、刚拖选过。
+     */
+    const CLICK_ZONE = 0.26;
+    let dragged = false;
+    $('#rdScroll').addEventListener('mousedown', () => { dragged = false; });
+    $('#rdScroll').addEventListener('mousemove', (e) => {
+      if (e.buttons) dragged = true;
+    });
+    $('#rdScroll').addEventListener('click', (e) => {
+      if (!$('#reader').classList.contains('on')) return;
+      if (e.target.closest('button, a, input, .rd-toc, .rd-pop')) return;
+      if (dragged) return;
+      const sel = window.getSelection && window.getSelection();
+      if (sel && String(sel).length) return;      // 有选区说明在选字，不翻页
+      const box = e.currentTarget.getBoundingClientRect();
+      const ratio = (e.clientX - box.left) / Math.max(1, box.width);
+      if (ratio <= CLICK_ZONE) RD.goChapter(S.state.chapterIndex - 1, true);
+      else if (ratio >= 1 - CLICK_ZONE) RD.goChapter(S.state.chapterIndex + 1, true);
+    });
+
+    // 指针移过两侧时给个「可点」提示，否则用户不知道能点
+    $('#rdScroll').addEventListener('mousemove', (e) => {
+      if (e.buttons) return;
+      const box = e.currentTarget.getBoundingClientRect();
+      const ratio = (e.clientX - box.left) / Math.max(1, box.width);
+      const side = ratio <= CLICK_ZONE ? 'left' : (ratio >= 1 - CLICK_ZONE ? 'right' : '');
+      $('#reader').dataset.rdSide = side;
+    });
+    $('#rdScroll').addEventListener('mouseleave', () => {
+      $('#reader').dataset.rdSide = '';
     });
 
     // 自动隐藏工具栏

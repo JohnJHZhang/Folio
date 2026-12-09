@@ -251,6 +251,8 @@
       return;
     }
     state.open = true;
+    abSessionStart = Date.now();
+    abPlayed = false;
     state.bookId = bookId;
     state.book = book;
     state.tracks = tracks;
@@ -277,8 +279,22 @@
     tickSleep();
   }
 
+  /* v1.8.0：收听时长统计 —— 仅当本次会话真正播放过才计入 */
+  let abSessionStart = 0;
+  let abPlayed = false;
+
+  function abFlush() {
+    if (abSessionStart && abPlayed) {
+      S.addReadingTime('listen', Date.now() - abSessionStart);
+    }
+    abSessionStart = 0;
+    abPlayed = false;
+  }
+
   function close() {
     if (!state.open) return;
+    abFlush();
+    if (window.REST) REST.setActive('listen', false);
     el.audio.pause();
     el.audio.removeAttribute('src');
     el.audio.load();
@@ -358,7 +374,13 @@
     /* 音频事件 */
     el.audio.addEventListener('timeupdate', updateTime);
     el.audio.addEventListener('durationchange', updateTime);
-    el.audio.addEventListener('play', syncPlayIcon);
+    el.audio.addEventListener('play', () => {
+      syncPlayIcon();
+      // 只有真的播放过才计收听时长，仅打开界面不算
+      abPlayed = true;
+      if (!abSessionStart) abSessionStart = Date.now();
+      if (window.REST) REST.setActive('listen', true);
+    });
     el.audio.addEventListener('pause', syncPlayIcon);
     el.audio.addEventListener('ended', () => next(true));
     el.audio.addEventListener('loadedmetadata', () => {
