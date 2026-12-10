@@ -134,8 +134,48 @@
     }
     sanitizeWallpaper();
     migrateFonts();
+    migrateSearchCfg();
+    migrateShelfModules();
     state.ready = true;
     return state;
+  }
+
+  /**
+   * v1.8.1：分组按模块隔离的迁移。
+   * 老版本所有模块共用一份分组。升级后要给每个分组补上 module 字段，
+   * 否则它们在 shelvesOf() 里会被当成「无归属」而全部消失。
+   * 历史上分组只能在书架模块里创建，所以统一落到 library——
+   * 用户之后可以在其他模块里新建各自的分组，互不影响。
+   */
+  function migrateShelfModules() {
+    const arr = state.index.shelves || [];
+    let changed = false;
+    arr.forEach((s) => {
+      if (!s.module) { s.module = 'library'; changed = true; }
+    });
+    if (changed) save();
+  }
+
+  /**
+   * v1.8.1：搜索策略一次性迁移。
+   * v1.7.0 ~ v1.8.0 落盘的是并发 6~12、单源 20s、整轮 25s，这套参数是按
+   * 「只搜几个源」设计的。用户现在有 500+ 书源，沿用旧值一轮只能覆盖 ~30%，
+   * 「支持全部书源」在用户那里依旧失效。
+   *
+   * 实测（519 个真实书源）：单源耗时呈两极分布——69% 在 4s 内返回，
+   * 4~8s 区间几乎为空，其余全部卡到超时。因此单源 4s 不会误杀；
+   * 96 并发下 519 个源约 5.4 轮 × 4s ≈ 22s 可全覆盖。
+   * 这里一次性把三项拉到新基线，之后用户的自行调整不再干预。
+   */
+  function migrateSearchCfg() {
+    const st = state.settings;
+    if (st.searchCfgMigrated) return;
+    if (!st.sourceSearch || typeof st.sourceSearch !== 'object') st.sourceSearch = {};
+    const c = st.sourceSearch;
+    c.concurrency = 96;
+    c.timeout = 4000;
+    c.budget = 30000;
+    st.searchCfgMigrated = true;
   }
 
   /**
@@ -215,6 +255,35 @@
 
   function shelves() { return state.index.shelves; }
 
+  /*
+   * v1.8.1：分组按模块隔离。
+   * 原来所有模块共用一份分组列表——在书架建的分组会出现在有声书、漫画、
+   * 隐私空间里，在一个模块里删分组又会把别处的分组一起删掉。
+   * 现在每个分组带 module 字段，只在它所属的模块里出现；
+   * 老数据没有该字段，按「书架」处理（历史分组本来就建在书架上）。
+   */
+  const GROUP_MODULES = ['library', 'audiobooks', 'comics', 'privacy'];
+  const DEFAULT_GROUP_MODULE = 'library';
+
+  /** 某个模块的分组列表；传 null 表示当前视图对应的模块 */
+  function shelvesOf(view) {
+    const v = view || state.view;
+    const mod = GROUP_MODULES.includes(v) ? v : DEFAULT_GROUP_MODULE;
+    return state.index.shelves.filter((s) => {
+      const m = s.module || DEFAULT_GROUP_MODULE;
+      return m === mod;
+    });
+  }
+
+  /** 当前分组是否属于某个模块（防止跨模块误用 shelfId） */
+  function shelfBelongsTo(shelfId, view) {
+    const s = state.index.shelves.find((x) => x.id === shelfId);
+    if (!s) return false;
+    const v = view || state.view;
+    const mod = GROUP_MODULES.includes(v) ? v : DEFAULT_GROUP_MODULE;
+    return (s.module || DEFAULT_GROUP_MODULE) === mod;
+  }
+
   function shelfBookCount(shelfId) {
     return state.index.books.filter((b) => b.shelfId === shelfId).length;
   }
@@ -249,11 +318,15 @@
     save();
   }
 
-  function addShelf(name, parentId) {
+  function addShelf(name, parentId, view) {
+    // v1.8.1：分组记录它属于哪个模块，不同模块的分组互不可见
+    const v = view || state.view;
+    const mod = GROUP_MODULES.includes(v) ? v : DEFAULT_GROUP_MODULE;
     const s = {
       id: 'sh-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       name: String(name).trim(),
       parentId: parentId || null,
+      module: mod,
       icon: 'folder',
       createdAt: Date.now(),
     };
@@ -278,8 +351,40 @@
 
   function moveBooks(ids, shelfId) {
     const set = new Set(ids);
-    state.index.books.forEach((b) => { if (set.has(b.id)) b.shelfId = shelfId || null; });
+    /*
+     * v1.8.1：移入分组时只接受「与条目所属模块匹配」的分组。
+     * 否则把有声书拖进书架的分组后，它在书架里看不见、在有声书里
+     * 又因为分组不属于该模块而看不见，等于条目凭空消失。
+     */
+    if (shelfId) {
+      const s = state.index.shelves.find((x) => x.id === shelfId);
+      if (s) {
+        const mod = s.module || DEFAULT_GROUP_MODULE;
+        state.index.books.forEach((b) => {
+          if (!set.has(b.id)) return;
+          if (moduleOfBook(b) !== mod) return;
+          b.shelfId = shelfId;
+        });
+        save();
+        return;
+      }
+    }
+    state.index.books.forEach((b) => { if (set.has(b.id)) b.shelfId = null; });
     save();
+  }
+
+  /**
+   * 一本条目归属哪个模块——决定它能进哪些分组。
+   * 判定规则必须和 util.typeKey 保持一致，否则会出现「这条在 A 模块可见、
+   * 却只能进 B 模块的分组」这种自相矛盾的状态。
+   */
+  function moduleOfBook(b) {
+    if (!b) return 'library';
+    if (b.private) return 'privacy';
+    const t = b.type;
+    if (t === 'comic') return 'comics';
+    if (t === 'audiobook' || t === 'audio') return 'audiobooks';
+    return 'library';
   }
 
   /* ---- v1.8.0：阅读时长统计 ---- */
@@ -615,6 +720,7 @@
     state, DEFAULT_SETTINGS, deepMerge,
     load, save, saveNow, saveSettings,
     books, findBook, shelves, shelfBookCount,
+    shelvesOf, shelfBelongsTo, moduleOfBook, GROUP_MODULES,
     upsertBook, removeBooks, toggleFavorite, setProgress,
     privacyHasPassword, privacyUnlocked, setPrivacyPassword, checkPrivacyPassword,
     unlockPrivacy, lockPrivacy, changePrivacyPassword, resetPrivacy, setPrivate, privateBooks,

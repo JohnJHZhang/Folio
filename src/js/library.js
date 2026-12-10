@@ -97,6 +97,13 @@
    * 把容器内所有 [data-grip] 手柄按 spec 绑好拖拽。
    * 拖动时只改 CSS 变量（即时反馈），松手才落盘并重渲染，
    * 避免每移动 1px 就重建整张列表。
+   *
+   * v1.8.1 修复「拖动方向异常」：
+   * 手柄必须贴在受控列的**右边界**上——因为改宽度时移动的正是右边界。
+   * 之前列表/紧凑把手柄放在受控列左侧，改宽度动的是右边缘，而右侧
+   * 又是 flex:1 的弹性列在吸收空间，视觉上手柄纹丝不动、反倒是标题被
+   * 挤得往反方向跑，看起来就是「拖左变宽、拖右变窄」。
+   * 现在把 delta 的符号和真实边缘对齐：手柄在右边界 → 往右拖变宽。
    */
   function bindColGrips(root, view, spec) {
     const varMap = { prog: '--lw-prog', act: '--lw-act', author: '--lw-author', words: '--lw-words' };
@@ -109,9 +116,11 @@
         e.stopPropagation();
         const startX = e.clientX;
         const startW = item.get();
+        // 手柄贴在列的哪一侧，就决定了鼠标位移该往哪个方向换算成宽度
+        const sign = h.dataset.edge === 'left' ? -1 : 1;
         document.body.classList.add('col-resizing');
         const move = (ev) => {
-          const w = Math.min(item.max, Math.max(item.min, startW + (ev.clientX - startX)));
+          const w = Math.min(item.max, Math.max(item.min, startW + sign * (ev.clientX - startX)));
           const cssVar = varMap[key];
           if (cssVar) root.style.setProperty(cssVar, w + 'px');
           root.__pending = root.__pending || {};
@@ -186,9 +195,9 @@
             ${b.sizeLabel ? `<span>${esc(b.sizeLabel)}</span>` : ''}
             <span>${esc(b.format || '')}</span></div>
         </div>
-        <span class="col-grip" data-grip="prog" title="${esc(t('tool.colResize'))}"></span>
+        <span class="col-grip" data-edge="left" data-grip="prog" title="${esc(t('tool.colResize'))}"></span>
         <div class="col-prog"><div class="prog-ring">${prog > 0 ? prog + '%' : '—'}</div></div>
-        <span class="col-grip" data-grip="act" title="${esc(t('tool.colResize'))}"></span>
+        <span class="col-grip" data-edge="left" data-grip="act" title="${esc(t('tool.colResize'))}"></span>
         <div class="col-act">
           <button class="icon-btn sm-act" data-act="fav" title="${t(b.favorite ? 'detail.unfavorite' : 'detail.favorite')}">
             ${b.favorite ? ICON.star : ICON.starOutline}</button>
@@ -215,9 +224,9 @@
       r.innerHTML = `
         ${prog > 0 ? '<span class="cdot"></span>' : '<span class="cdot" style="opacity:0"></span>'}
         <span class="ct">${esc(b.title)}</span>
-        <span class="col-grip" data-grip="author" title="${esc(t('tool.colResize'))}"></span>
+        <span class="col-grip" data-edge="left" data-grip="author" title="${esc(t('tool.colResize'))}"></span>
         <span class="ca">${esc(b.author || '—')}</span>
-        <span class="col-grip" data-grip="words" title="${esc(t('tool.colResize'))}"></span>
+        <span class="col-grip" data-edge="left" data-grip="words" title="${esc(t('tool.colResize'))}"></span>
         <span class="cs">${b.type === 'comic' && b.comic && b.comic.pageCount ? fmtNum(b.comic.pageCount) : b.words ? fmtNum(b.words) : '—'}</span>
         <span class="cs">${prog > 0 ? prog + '%' : '—'}</span>`;
       wrap.appendChild(r);
@@ -291,6 +300,7 @@
         const idx = ['title', 'author', 'words', 'progress', 'size', 'added'].indexOf(key);
         document.body.classList.add('col-resizing');
         const move = (ev) => {
+          /* v1.8.1：表格表头手柄贴在 th 的右边缘，右拖即变宽 */
           const w = Math.min(720, Math.max(56, startW + (ev.clientX - startX)));
           if (cols[idx]) cols[idx].style.width = w + 'px';
           h.__w = w;
@@ -396,7 +406,8 @@
     else if (view === 'comics') title = t('nav.comics');
     else if (view === 'search') title = t('nav.search');
     if (S.state.shelfId) {
-      const sh = S.shelves().find((s) => s.id === S.state.shelfId);
+      // v1.8.1：分组按模块隔离，当前分组必须属于本模块才显示其名称
+      const sh = S.shelvesOf(view).find((s) => s.id === S.state.shelfId);
       if (sh) title = sh.name;
     }
     $('#viewTitle').textContent = title;
@@ -594,12 +605,20 @@
   };
 
   LIB.moveMenu = function (ev) {
-    const items = [{ id: null, name: t('shelf.none') }].concat(S.shelves());
+    /*
+     * v1.8.1：可移入的分组 = 当前选中条目所属模块的分组。
+     * 三个模块的分组互不相通，跨模块移动只会让条目在两边都看不见。
+     */
+    const ids = [...S.state.selection];
+    const mods = new Set(ids.map((id) => S.moduleOfBook(S.findBook(id))));
+    const targetMod = mods.size === 1 ? [...mods][0] : S.state.view;
+    const view = targetMod === 'privacy' ? 'privacy' : targetMod;
+    const items = [{ id: null, name: t('shelf.none') }].concat(S.shelvesOf(view));
     UI.menu(ev, items.map((s) => ({
       label: s.name,
       icon: s.id ? 'folder' : 'book',
       onClick: () => {
-        S.moveBooks([...S.state.selection], s.id);
+        S.moveBooks(ids, s.id);
         LIB.exitSelect();
         LIB.render();
         // 换组后各分组书架的计数随之变化
@@ -625,8 +644,11 @@
         label: t('shelf.moveTo'), icon: 'folder',
         onClick: () => {
           const targets = multi ? [...S.state.selection] : [id];
+          // v1.8.1：只列出该条目所属模块的分组
+          const mod = S.moduleOfBook(b);
+          const pool = S.shelvesOf(mod === 'privacy' ? 'privacy' : mod);
           UI.menu(e, [{ label: t('shelf.none'), onClick: () => { S.moveBooks(targets, null); LIB.render(); if (App.refreshCounts) App.refreshCounts(); } }]
-            .concat(S.shelves().map((s) => ({
+            .concat(pool.map((s) => ({
               label: s.name,
               onClick: () => { S.moveBooks(targets, s.id); LIB.render(); if (App.refreshCounts) App.refreshCounts(); UI.toast(t('msg.moved', { name: s.name })); },
             }))));

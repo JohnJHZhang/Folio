@@ -71,6 +71,8 @@ contextBridge.exposeInMainWorld('folio', {
   probeMany: (sources, opts) => invoke('source:probeMany', sources, opts),
   chapterByLink: (sources, target, opts) => invoke('source:chapterByLink', sources, target, opts),
   onSearchProgress: (cb) => on('source:searchProgress', cb),
+  // v1.8.1：搜索增量结果，边搜边出
+  onSearchBatch: (cb) => on('source:searchBatch', cb),
   onProbeProgress: (cb) => on('source:probeProgress', cb),
 
   // 壁纸
@@ -102,9 +104,12 @@ contextBridge.exposeInMainWorld('folio', {
 
   // v1.4.0：第三方平台导入
   platformList: () => invoke('platform:list'),
+  // v1.8.1：先问平台支持哪些通道（扫码 / Cookie / 公开搜索），
+  // 界面据此决定展示哪个入口，而不是一律先试扫码再报错
+  platformCaps: (id) => invoke('platform:caps', id),
   platformQrStart: (id) => invoke('platform:qrStart', id),
   platformQrPoll: (id, ticket) => invoke('platform:qrPoll', id, ticket),
-  platformShelf: (id, cookie) => invoke('platform:shelf', id, cookie),
+  platformShelf: (id, cookie, kw) => invoke('platform:shelf', id, cookie, kw),
   platformTracks: (id, albumId, cookie) => invoke('platform:tracks', id, albumId, cookie),
 
   // v1.4.0：Kindle / SMTP

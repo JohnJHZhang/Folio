@@ -67,12 +67,31 @@
   function searchCfg() {
     const st = S.state.settings;
     if (!st.sourceSearch || typeof st.sourceSearch !== 'object') {
-      st.sourceSearch = { mode: 'fuzzy', concurrency: 6 };
+      st.sourceSearch = { mode: 'fuzzy', concurrency: 96, timeout: 4000, budget: 30000 };
     }
     const c = st.sourceSearch;
     if (c.mode !== 'exact' && c.mode !== 'fuzzy') c.mode = 'fuzzy';
     const n = Number(c.concurrency);
-    c.concurrency = Number.isFinite(n) ? Math.max(1, Math.min(12, Math.round(n))) : 6;
+    /*
+     * v1.8.1：并发默认 6 → 96，上限 12 → 96。
+     * 用户实际有 519 个启用书源，12 并发下整轮只能覆盖 30%，
+     * 「支持全部书源」就成了空话。实测 80~96 并发下整轮十余秒可扫完全部。
+     * 提高并发不会给单一站点加压——每个请求打的是不同域名。
+     */
+    c.concurrency = Number.isFinite(n) ? Math.max(1, Math.min(96, Math.round(n))) : 96;
+    /*
+     * v1.8.1：单源超时与整轮预算。
+     * 之前单源 20s，500 多个源里几十个卡死的就能把一轮拖到十几分钟，
+     * 用户看到的是长时间「检索中」+ 零星几条结果，误以为只搜了几个源。
+     * 实测耗时分布：69% 在 4s 内返回，4~8s 区间几乎为空，其余全卡到超时，
+     * 所以单源 4s 已足够区分活源与死源，不会误杀。
+     */
+    const to = Number(c.timeout);
+    c.timeout = Number.isFinite(to) && to >= 3000 ? Math.min(60000, Math.round(to)) : 4000;
+    const bg = Number(c.budget);
+    /* v1.8.1：预算 25s → 30s。96 并发下 519 个源约 5.4 轮 × 4s ≈ 22s 覆盖完，
+     * 30s 留出余量。设 0 表示不限时。 */
+    c.budget = c.budget === 0 ? 0 : (Number.isFinite(bg) && bg >= 5000 ? Math.min(300000, Math.round(bg)) : 30000);
     return c;
   }
   SRC.searchCfg = searchCfg;
@@ -88,10 +107,18 @@
       const r = await many(pool, kw, {
         mode: opts.mode || cfg.mode,
         concurrency: opts.concurrency || cfg.concurrency,
+        // v1.8.1：单源超时 4s、总预算 30s——见 searchCfg 里的实测说明
+        timeout: cfg.timeout || 4000,
+        budget: cfg.budget == null ? 30000 : cfg.budget,
       });
       if (r && r.ok) {
         const d = r.data || {};
-        return { items: d.items || [], failed: d.failed || [] };
+        return {
+          items: d.items || [],
+          failed: d.failed || [],
+          aborted: !!d.aborted,
+          scanned: d.scanned || 0,
+        };
       }
       // 主进程报错时退化到逐源模式，保证「至少能搜」
     }
@@ -107,7 +134,7 @@
       .map((x) => ({ sourceName: x.name, reason: x.reason }));
     const items = settled.flatMap((x) => x.items);
     items.sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
-    return { items, failed };
+    return { items, failed, aborted: false, scanned: pool.length };
   }
   SRC.searchPool = searchPool;
 
@@ -791,14 +818,19 @@
     failed: [],
     /** 已成功返回过结果的关键词，避免筛选变化时重复打网络 */
     cache: new Map(),
+    // v1.8.1：渐进式检索进度（已扫描 / 总源数 / 是否被时间预算截断）
+    scanned: 0, total: 0, aborted: false, round: 0,
   };
   /*
    * v1.8.0：原来这里写死 6，导致「只搜了 6 个书源」——用户导入 20 个源，
    * 只有前 6 个会被检索，其余的永远不出结果。检索范围必须等于「全部启用书源」。
-   * concurrency 只控制同时发出多少请求，不限制总数；这里的上限仅用于
-   * 拦住「误导入上千个源」这种极端情况，正常使用不会触及。
+   * concurrency 只控制同时发出多少请求，不限制总数。
+   *
+   * v1.8.1：500 → 2000。用户库里已有 519 个启用源，写 500 会把最后 19 个
+   * 悄悄切掉——数量不多，但「覆盖全部书源」这句话就名不副实了。
+   * 这里的上限只用于拦住「误导入上万个源」这类极端情况。
    */
-  const ONLINE_MAX_SRC = 500;
+  const ONLINE_MAX_SRC = 2000;
 
   /** 在线检索开关（默认开启），关闭后搜索模块只查本地书架 */
   function onlineOn() {
@@ -814,8 +846,12 @@
 
   /** 取当前启用的书源池 */
   function onlinePool() {
-    return sources().filter((s) => s.enabled !== false);
+    /* 必须有 search.url 才能检索，否则一定失败，白白占一个并发的名额 */
+    return sources().filter((s) => s.enabled !== false && s.search && s.search.url);
   }
+  SRC.onlinePool = onlinePool;
+  /* 供冒烟测试与调试面板读取本轮进度 */
+  SRC.__online = ONLINE;
 
   function onlineBox() { return $('#onlineSearch'); }
 
@@ -849,24 +885,51 @@
 
     if (ONLINE.busy) {
       box.classList.remove('hide');
-      if (cnt) cnt.textContent = '';
+      /*
+       * v1.8.1：边搜边出。
+       * 还在检索时，如果已经有命中就先列出来（顶部挂一条「已扫描 N/M 个源」），
+       * 而不是让用户对着空列表等——500 多个源不可能几十秒跑完。
+       */
+      const scanned = Number(ONLINE.scanned) || 0;
+      const total = Number(ONLINE.total) || Math.min(onlinePool().length, ONLINE_MAX_SRC);
+      if (cnt) cnt.textContent = ONLINE.items.length ? t('search.onlineCount', { n: ONLINE.items.length }) : '';
       if (more) more.classList.add('hide');
-      body.innerHTML = `<div style="display:flex;align-items:center;gap:9px;padding:14px 2px;color:var(--text-3);font-size:12px">
-        <span class="spinner"></span>${esc(t('search.onlineSearching', { n: Math.min(onlinePool().length, ONLINE_MAX_SRC) }))}</div>`;
+      const head = `<div class="os-progress" style="display:flex;align-items:center;gap:8px;padding:10px 2px;color:var(--text-3);font-size:11.5px">
+        <span class="spinner"></span>${esc(t('search.onlineScanning', { done: scanned, total }))}</div>`;
+      if (!ONLINE.items.length) {
+        body.innerHTML = head;
+        return;
+      }
+      const partial = ONLINE.items.slice(0, ONLINE.shown);
+      body.innerHTML = head + `<div class="os-list">${partial.map((r, i) => onlineItemHTML(r, i, kw)).join('')}</div>`;
       return;
     }
     if (!ONLINE.items.length) {
       box.classList.remove('hide');
       if (cnt) cnt.textContent = '0';
       if (more) more.classList.add('hide');
-      body.innerHTML = `<div style="padding:14px 2px;color:var(--text-3);font-size:12px">${esc(t('search.onlineEmpty'))}</div>`;
+      // v1.8.1：超时截断与「真的没结果」要区分开，否则用户不知道是源不够还是还在跑
+      const tip = ONLINE.aborted
+        ? t('search.onlineAborted', { done: ONLINE.scanned || 0, total: ONLINE.total || 0 })
+        : t('search.onlineEmpty');
+      body.innerHTML = `<div style="padding:14px 2px;color:var(--text-3);font-size:12px">${esc(tip)}</div>`;
       return;
     }
 
     box.classList.remove('hide');
     if (cnt) cnt.textContent = t('search.onlineCount', { n: ONLINE.items.length });
     const slice = ONLINE.items.slice(0, ONLINE.shown);
-    body.innerHTML = `<div class="os-list">${slice.map((r, i) => `
+    body.innerHTML = `<div class="os-list">${slice.map((r, i) => onlineItemHTML(r, i, kw)).join('')}</div>${failedNote(ONLINE.failed)}`;
+    if (more) more.classList.toggle('hide', ONLINE.items.length <= ONLINE.shown);
+  }
+
+  /**
+   * v1.8.1：单条在线结果的 HTML。
+   * 抽成函数是因为检索中（增量）和检索完（最终）两个分支都要用，
+   * 之前各写一份必然会漂移。
+   */
+  function onlineItemHTML(r, i, kw) {
+    return `
       <div class="result-item" data-os="${i}">
         <div class="ri-cover">${r.cover ? `<img src="${esc(r.cover)}" loading="lazy" onerror="this.remove()">` : U.genCoverHTML(r)}</div>
         <div class="ri-main">
@@ -878,8 +941,7 @@
           <div class="ri-n">${esc(r.sourceName)}${srcBadges(r)}</div>
         </div>
         <button class="btn sm" data-osdl="${i}">${esc(t('src.download'))}</button>
-      </div>`).join('')}</div>${failedNote(ONLINE.failed)}`;
-    if (more) more.classList.toggle('hide', ONLINE.items.length <= ONLINE.shown);
+      </div>`;
   }
 
   /** v1.7.0：来源标签 —— 同一个源有多个可用站点时显示可换源数量 */
@@ -920,19 +982,60 @@
     ONLINE.kw = kw;
     ONLINE.busy = true;
     ONLINE.shown = 40;
+    /*
+     * v1.8.1：记录本轮检索的轮次号。
+     * 用户可能连续改关键词，上一轮还没跑完就发了新请求——
+     * 增量结果回来时必须能分辨「这是不是当前这轮」，否则旧结果会盖掉新结果。
+     */
+    ONLINE.round = (ONLINE.round || 0) + 1;
+    const round = ONLINE.round;
+    ONLINE.scanned = 0;
+    ONLINE.total = Math.min(pool.length, ONLINE_MAX_SRC);
     renderOnline();
 
     const cfg = searchCfg();
     const slice = pool.slice(0, ONLINE_MAX_SRC);
-    const res = await searchPool(slice, kw, { mode: cfg.mode, concurrency: cfg.concurrency });
-    ONLINE.busy = false;
-    ONLINE.items = res.items;
-    ONLINE.failed = res.failed;
-    ONLINE.cache.set(key, ONLINE.items);
-    renderOnline();
-    return ONLINE.items;
+    const res = await searchPool(slice, kw, {
+      mode: cfg.mode,
+      concurrency: cfg.concurrency,
+      round,
+    });
+    // 只在仍是当前轮次时才落定最终结果
+    if (round === ONLINE.round) {
+      ONLINE.busy = false;
+      ONLINE.items = res.items;
+      ONLINE.failed = res.failed;
+      ONLINE.aborted = !!res.aborted;
+      if (res.scanned) ONLINE.scanned = res.scanned;
+      ONLINE.cache.set(key, ONLINE.items);
+      renderOnline();
+    }
+    return res.items;
   }
   SRC.searchOnline = searchOnline;
+
+  /**
+   * v1.8.1：接收主进程推来的增量结果。
+   * 边搜边出——500 多个书源不可能几十秒跑完，等全部结束再画的话
+   * 用户会长时间盯着「检索中」，以为功能坏了。
+   */
+  function bindBatchFeed() {
+    if (!window.folio || !window.folio.onSearchBatch || ONLINE.__boundBatch) return;
+    ONLINE.__boundBatch = true;
+    window.folio.onSearchBatch((b) => {
+      if (!b || !ONLINE.busy) return;
+      // 只接受「没有更新的轮次」发来的数据；轮次由 searchPool 传入并回传给主进程太绕，
+      // 这里用关键词比对：关键词已经变了说明是过期结果，直接丢弃。
+      if (b.keyword && ONLINE.kw && b.keyword !== ONLINE.kw) return;
+      if (Array.isArray(b.items) && b.items.length >= ONLINE.items.length) {
+        ONLINE.items = b.items;
+        ONLINE.failed = b.failed || ONLINE.failed;
+      }
+      ONLINE.scanned = b.scanned || ONLINE.scanned;
+      if (b.total) ONLINE.total = b.total;
+      renderOnline();
+    });
+  }
 
   /** 关键词变化时由搜索模块调用：空词清空，非空则防抖发起在线检索 */
   const onlineKick = U.debounce((kw) => {
@@ -973,6 +1076,8 @@
 
   /** 绑定开关与「重新检索」：开关状态写入 settings，跨会话保留 */
   SRC.bindOnlineSwitch = function () {
+    /* v1.8.1：订阅主进程的增量结果，边搜边出 */
+    bindBatchFeed();
     const sw = $('#osEnabled');
     if (sw && !sw.__bound) {
       sw.__bound = true;

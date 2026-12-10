@@ -3,10 +3,12 @@
   'use strict';
   const { $, $$, esc, t } = U;
   const IMP = {
-    platform: '',        // weread | ximalaya
+    platform: '',        // weread | ximalaya | shuqi | qidian | fanqie
     ticket: '',
     pollTimer: null,
     cookie: '',
+    kw: '',
+    caps: null,          // 当前平台支持哪些通道，由主进程返回
     shelf: [],
     picked: new Set(),
   };
@@ -14,6 +16,9 @@
   const PLAT_META = [
     { id: 'weread', icon: 'book', nameKey: 'import.weread', descKey: 'import.wereadDesc' },
     { id: 'ximalaya', icon: 'audio', nameKey: 'import.ximalaya', descKey: 'import.ximalayaDesc' },
+    { id: 'shuqi', icon: 'book', nameKey: 'import.shuqi', descKey: 'import.shuqiDesc' },
+    { id: 'qidian', icon: 'book', nameKey: 'import.qidian', descKey: 'import.qidianDesc' },
+    { id: 'fanqie', icon: 'book', nameKey: 'import.fanqie', descKey: 'import.fanqieDesc' },
   ];
 
   function kdCfg() {
@@ -34,7 +39,7 @@
     box.innerHTML = PLAT_META.map((p) => `
       <div class="plat-card ${IMP.platform === p.id ? 'on' : ''}" data-pid="${p.id}">
         <div class="ic" style="display:grid;place-items:center;margin:0 auto;width:30px;height:30px;opacity:.8">
-          ${p.id === 'weread' ? ICON.book : ICON.audio}
+          ${p.icon === 'audio' ? ICON.audio : ICON.book}
         </div>
         <div class="pn">${esc(t(p.nameKey))}</div>
         <div class="pd">${esc(t(p.descKey))}</div>
@@ -47,11 +52,53 @@
   IMP.selectPlatform = async function (id) {
     IMP.platform = id;
     impStopPoll();
+    IMP.ticket = '';
+    IMP.cookie = '';
+    IMP.kw = '';
     IMP.renderPlatforms();
     $('#platShelfBox').innerHTML = '';
-    $('#cookieBox').classList.add('hide');
-    $('#qrBox').classList.remove('hide');
-    await impStartQr();
+    const qrBox = $('#qrBox');
+    const cookieBox = $('#cookieBox');
+    const kwRow = $('#platKwRow');
+    const kwInput = $('#platKw');
+    if (kwInput) kwInput.value = '';
+
+    /*
+     * v1.8.1：先问平台支持哪些通道，再决定展示什么。
+     * 以前一律先拉二维码——喜马拉雅端点下线后，用户每次点它都只看到
+     * 「无法获取二维码：返回非 JSON（200）」，而真正可用的 Cookie 通道
+     * 藏在二级开关后面。现在扫码不支持的平台直接进 Cookie 模式。
+     */
+    let caps = null;
+    try {
+      const r = await window.folio.platformCaps(id);
+      if (r && r.ok) caps = r.data;
+    } catch (_) { /* 取不到就按最保守的假设：只有 Cookie */ }
+    IMP.caps = caps || { qr: false, cookie: true, search: false };
+
+    if (IMP.caps.qr) {
+      qrBox.classList.remove('hide');
+      cookieBox.classList.add('hide');
+      if (kwRow) kwRow.classList.add('hide');
+      $('#qrRefresh').classList.remove('hide');
+      $('#qrCookieMode').classList.remove('hide');
+      await impStartQr();
+      return;
+    }
+
+    // 无扫码通道：直接进入 Cookie 模式
+    qrBox.classList.remove('hide');
+    const imgBox = $('#qrImg');
+    imgBox.innerHTML = `<div class="qr-na">${ICON.lock || ''}</div>`;
+    $('#qrRefresh').classList.add('hide');
+    $('#qrCookieMode').classList.add('hide');
+    $('#qrState').textContent = t('import.cookieOnly');
+    $('#qrState').style.color = '';
+    $('#qrHint').textContent = t('import.cookieOnlyHint');
+    cookieBox.classList.remove('hide');
+    // 支持公开搜索的平台，额外给一个关键词输入框
+    if (kwRow) kwRow.classList.toggle('hide', !IMP.caps.search);
+    setTimeout(() => { const c = $('#platCookie'); if (c) c.focus(); }, 60);
   };
 
   async function impStartQr() {
@@ -111,11 +158,26 @@
   /* ================= 书架同步 ================= */
   async function loadShelf() {
     const box = $('#platShelfBox');
-    if (!IMP.cookie) { UI.toast(t('import.cookieHint'), 'err'); return; }
+    const kwInput = $('#platKw');
+    IMP.kw = kwInput ? kwInput.value.trim() : '';
+    /*
+     * v1.8.1：书旗 / 喜马拉雅不需要 Cookie 也能走公开搜索，
+     * 因此「缺凭据」只在平台确实需要 Cookie 时才拦。搜索优先——
+     * 用户填了关键词就说明他想按关键词找书，而不是同步私人书架。
+     */
+    const needCookie = IMP.caps ? IMP.caps.cookie !== false : true;
+    const hasSearch = IMP.caps ? !!IMP.caps.search : false;
+    if (!IMP.cookie && !(hasSearch && IMP.kw)) {
+      if (needCookie) { UI.toast(t('import.cookieHint'), 'err'); return; }
+    }
     box.innerHTML = `<div class="bak-empty"><span class="spinner"></span></div>`;
-    const r = await window.folio.platformShelf(IMP.platform, IMP.cookie);
+    const r = await window.folio.platformShelf(IMP.platform, IMP.cookie, IMP.kw);
     if (!r.ok) {
-      box.innerHTML = `<div class="bak-empty">${esc(t('import.failed', { msg: r.error || '' }))}</div>`;
+      const msg = r.error || '';
+      box.innerHTML = `<div class="bak-empty">${esc(t('import.failed', { msg }))}</div>`;
+      // 失败时把 Cookie / 关键词入口露出来，别让用户卡在死路上
+      $('#cookieBox').classList.remove('hide');
+      if (hasSearch && $('#platKwRow')) $('#platKwRow').classList.remove('hide');
       return;
     }
     IMP.shelf = r.data || [];
@@ -280,6 +342,13 @@
       $('#qrState').style.color = 'var(--accent)';
       loadShelf();
     });
+    /* v1.8.1：关键词输入——回车即搜索，省掉一次点击 */
+    const kwEl = $('#platKw');
+    if (kwEl) {
+      kwEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); loadShelf(); }
+      });
+    }
     $('#platShelf').addEventListener('click', loadShelf);
 
     // Kindle 表单

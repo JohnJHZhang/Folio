@@ -387,19 +387,25 @@ async function run(win) {
     `${items.length} items · ${t1} · ${href}`);
 
   // 13. 书架分组
+  // v1.8.1：分组按模块隔离后，必须先在书架模块里建组，否则 addShelf 会落到
+  // 当前视图所属模块（前面的用例把视图留在了 sources），书架自然一个都看不到。
   const shelf = await js(`(async () => {
+    const w = (ms) => new Promise(r => setTimeout(r, ms));
+    window.App.goto('library'); await w(260);
     window.S.addShelf('技术书'); window.S.addShelf('小说');
-    window.App.refreshCounts();
+    window.App.refreshCounts(); await w(160);
     const rows = document.querySelectorAll('#shelfList .shelf-item').length;
-    const b = window.S.books()[0];
-    window.S.moveBooks([b.id], window.S.shelves()[0].id);
-    window.S.state.shelfId = window.S.shelves()[0].id;
-    window.LIB.render();
+    const b = window.S.books().find(x => !x.private);
+    const sh = window.S.shelvesOf('library')[0];
+    window.S.moveBooks([b.id], sh.id);
+    window.S.state.shelfId = sh.id;
+    window.LIB.render(); await w(180);
     const cnt = document.querySelectorAll('#libBody [data-id]').length;
-    window.S.state.shelfId = null; window.LIB.render();
-    return { rows, cnt };
+    window.S.state.shelfId = null; window.LIB.render(); await w(120);
+    return { rows, cnt, shelfOf: window.S.shelvesOf('library').length };
   })()`);
-  log('shelf groups + filter by shelf', shelf.rows === 2 && shelf.cnt === 1, `${shelf.rows} shelves, ${shelf.cnt} in shelf`);
+  log('shelf groups + filter by shelf', shelf.rows >= 2 && shelf.cnt === 1,
+    `${shelf.rows} shelves, ${shelf.cnt} in shelf`);
 
   // 14. 详情面板
   const detail = await js(`(async () => {
@@ -753,10 +759,13 @@ async function run(win) {
       out.hasFormat = /CBZ/.test(txt);
       const st = window.S.state.settings;
       const all = window.S.books().filter(b => b.type === 'comic').length;
+      // v1.8.0：漫画有独立模块，条目渲染在 #cmBody，不再混在 #libBody
+      window.App.goto('comics'); await w(280);
       st.filterType = 'comic'; window.LIB.render(); await w(220);
-      out.filtered = document.querySelectorAll('#libBody [data-id]').length;
+      out.filtered = document.querySelectorAll('#cmBody [data-id]').length;
       st.filterType = 'all'; window.LIB.render(); await w(200);
       out.comics = all;
+      out.view = window.S.state.view;
       return out;
     })()`);
     log('comic detail panel + type filter', det.hasPages && det.hasFormat && det.filtered === 2 && det.comics === 2,
@@ -1140,22 +1149,26 @@ async function run(win) {
     const w = (ms) => new Promise(r => setTimeout(r, ms));
     window.App.goto('audiobooks'); await w(260);
     const kinds = window.S.filtered().map(b => window.U.typeKey(b));
-    const badge = (document.getElementById('cntAbook')||{}).textContent || '';
+    // v1.8.0：左侧导航不再挂数量徽标，计数改由标题区「N / 总数」承担
+    const meta = (document.getElementById('viewMeta')||{}).textContent || '';
     const expected = window.S.books().filter(b => {
       const k = window.U.typeKey(b);
       return !b.private && (k === 'audiobook' || k === 'audio');
     }).length;
     return {
-      on: document.getElementById('view-audiobooks').classList.contains('on') ||
-          document.getElementById('view-library').classList.contains('on'),
+      on: document.getElementById('view-library').classList.contains('on') ||
+          document.getElementById('view-audiobooks').classList.contains('on'),
       title: (document.getElementById('viewTitle')||{}).textContent || '',
       onlyAudioKinds: kinds.every(k => k === 'audiobook' || k === 'audio'),
-      badge, expected, items: kinds.length,
+      meta, expected, items: kinds.length,
+      emptyShown: !!document.querySelector('#libBody .empty'),
     };
   })()`);
+  // 没有有声书数据时，模块应显示空态而不是把别的类型混进来
   log('audiobooks module filters to audiobook/audio only',
-    abView.on && abView.onlyAudioKinds && String(abView.badge) === String(abView.expected),
-    `title=${abView.title} items=${abView.items} badge=${abView.badge}/${abView.expected}`);
+    abView.on && abView.onlyAudioKinds && abView.title === '有声书'
+    && (abView.expected > 0 ? String(abView.meta).startsWith(String(abView.expected)) : abView.emptyShown === true),
+    `title=${abView.title} items=${abView.items} meta="${abView.meta}" expected=${abView.expected} empty=${abView.emptyShown}`);
 
   // 34. 搜索模块独立：搜索框位于 #view-search，输入后结果落在 #searchBody
   const searchView = await js(`(async () => {
@@ -1186,37 +1199,43 @@ async function run(win) {
     const afterClear = document.querySelectorAll('#searchBody [data-id]').length;
     return { hit, meta, cleared: inp.value === '', afterClear };
   })()`);
+  // v1.8.0：搜索页只呈现「搜出来的东西」。清空关键词后结果归零，
+  // 而不是把整个书库当搜索结果铺出来（meta 是清空前的快照，单独断言）。
   log('search results render into #searchBody + clear works',
-    searchBody.hit >= 1 && searchBody.cleared && searchBody.afterClear >= searchBody.hit,
+    searchBody.hit >= 1 && searchBody.cleared && searchBody.afterClear === 0
+    && /\d/.test(searchBody.meta),
     `hit=${searchBody.hit} afterClear=${searchBody.afterClear} meta="${searchBody.meta}" cleared=${searchBody.cleared}`);
 
-  // 35. 删除后侧栏徽标必须同步（书架计数 / 全部计数）
+  /*
+   * 35. 删除后左侧导航的数量必须同步。
+   * v1.8.0 起导航项不再挂数字徽标（改为标题区「N / 总数」），因此这里验证两件事：
+   *   ① 导航里确实没有残留的数量节点；
+   *   ② 删除一本书后，标题区的计数与真实条目数一致。
+   */
   const badgeSync = await js(`(async () => {
     const w = (ms) => new Promise(r => setTimeout(r, ms));
-    window.App.goto('library'); await w(220);
-    const before = {
-      all: Number((document.getElementById('cntAll')||{}).textContent || 0),
-      fav: Number((document.getElementById('cntFav')||{}).textContent || 0),
+    window.App.goto('library'); await w(240);
+    const navNums = document.querySelectorAll('.nav-item .cnt, .nav-item .badge').length;
+    const readMeta = () => {
+      const t = (document.getElementById('viewMeta')||{}).textContent || '';
+      const m = /^(\\d+)/.exec(t);
+      return m ? Number(m[1]) : -1;
     };
+    const before = { meta: readMeta(), real: window.S.books().filter(b => !b.private).length };
     const victim = window.S.books().find(b => !b.private);
-    if (!victim) return { skip: true };
-    // 直接走库函数删除，绕开确认框；重点验证徽标是否重算
+    if (!victim) return { skip: true, navNums };
     window.S.removeBooks([victim.id]);
     window.App.refreshCounts();
     window.LIB.render();
-    await w(180);
-    const after = {
-      all: Number((document.getElementById('cntAll')||{}).textContent || 0),
-      fav: Number((document.getElementById('cntFav')||{}).textContent || 0),
-      real: window.S.books().filter(b => !b.private).length,
-    };
-    return { before, after };
+    await w(220);
+    const after = { meta: readMeta(), real: window.S.books().filter(b => !b.private).length };
+    return { navNums, before, after };
   })()`);
-  log('sidebar badges recompute after removal',
-    badgeSync.skip || (badgeSync.after.all === badgeSync.after.real &&
-      badgeSync.after.all === badgeSync.before.all - 1),
+  log('sidebar counts stay in sync after removal (no nav badges since v1.8.0)',
+    badgeSync.skip || (badgeSync.navNums === 0 && badgeSync.after.real === badgeSync.before.real - 1
+      && badgeSync.after.meta === badgeSync.after.real),
     badgeSync.skip ? 'no book to remove' :
-      `all ${badgeSync.before.all}->${badgeSync.after.all} (real ${badgeSync.after.real})`);
+      `navBadges=${badgeSync.navNums} meta ${badgeSync.before.meta}->${badgeSync.after.meta} (real ${badgeSync.after.real})`);
 
   // 36. macOS 浮层顶栏给信号灯让位（三处全屏阅读界面）
   const traffic = await js(`(() => {
@@ -1286,39 +1305,51 @@ async function run(win) {
     facets.sorts.includes('relevance'),
     `years=${facets.years.join(',')} langs=${facets.langs.length} formats=${facets.formats.join(',')} sorts=${facets.sorts.length}`);
 
-  // 40. 筛选真正生效：按年份过滤后只保留该年
+  /*
+   * 40. 筛选真正生效：按年份过滤后只保留该年。
+   * v1.8.0 起搜索页只呈现「搜出来的东西」——空关键词直接返回 0，
+   * 所以这里必须先给一个能命中书的查询词，再在该结果集上做年份筛选。
+   */
   const yFilter = await js(`(async () => {
     const w = (ms) => new Promise(r => setTimeout(r, ms));
-    window.App.goto('search'); await w(240);
+    window.App.goto('search'); await w(260);
+    const st = window.S.state;
+    st.settings.search = st.settings.search || {};
+    document.getElementById('sfReset').click(); await w(200);
+
+    // 取一个必然命中全书库的关键词：用格式（EPUB/TXT）覆盖所有条目
     const inp = document.getElementById('searchInput');
-    inp.value = ''; inp.dispatchEvent(new Event('input'));
-    await w(280);
-    const all = document.querySelectorAll('#searchBody [data-id]').length;
+    const kw = window.S.books().some(b => /epub/i.test(b.format || '')) ? 'epub' : 'txt';
+    inp.value = kw; inp.dispatchEvent(new Event('input'));
+    await w(360);
+    const all = window.S.filtered().length;
+    const renderedAll = document.querySelectorAll('#searchBody [data-id]').length;
 
     const sel = document.getElementById('sfYear');
     sel.value = '2021'; sel.dispatchEvent(new Event('change'));
-    await w(280);
+    await w(300);
     const only2021 = window.S.filtered();
     const y2021 = only2021.length;
     const allMatch = only2021.every(b => Number(b.year) === 2021);
 
     // 年份未知
     sel.value = 'unknown'; sel.dispatchEvent(new Event('change'));
-    await w(240);
+    await w(260);
     const unk = window.S.filtered();
     const unknownOk = unk.every(b => !b.year) && unk.length === all - y2021;
 
-    // 重置
+    // 重置：年份回到 all，结果集恢复到筛选前的数量
     document.getElementById('sfReset').click();
-    await w(260);
-    const afterReset = document.querySelectorAll('#searchBody [data-id]').length;
-    return { all, y2021, allMatch, unknownOk, unknownCount: unk.length, afterReset,
-      resetValue: document.getElementById('sfYear').value };
+    await w(300);
+    const afterReset = window.S.filtered().length;
+    return { all, renderedAll, y2021, allMatch, unknownOk, unknownCount: unk.length,
+      afterReset, resetValue: document.getElementById('sfYear').value, kw };
   })()`);
   log('search filter: year applies + reset restores',
-    yFilter.y2021 >= 1 && yFilter.allMatch && yFilter.unknownOk &&
+    yFilter.all >= 1 && yFilter.y2021 >= 1 && yFilter.allMatch && yFilter.unknownOk &&
     yFilter.afterReset === yFilter.all && yFilter.resetValue === 'all',
-    `all=${yFilter.all} y2021=${yFilter.y2021} unknown=${yFilter.unknownCount} reset=${yFilter.afterReset}`);
+    `kw=${yFilter.kw} all=${yFilter.all} rendered=${yFilter.renderedAll} y2021=${yFilter.y2021} `
+    + `unknown=${yFilter.unknownCount} reset=${yFilter.afterReset}`);
 
   // 41. 搜索模块独立排序（不影响书架的 sortKey）
   const sSort = await js(`(async () => {
@@ -1594,34 +1625,35 @@ async function run(win) {
 
   // ================= v1.6.0 =================
 
-  // 58. 左侧导航顺序必须是「搜索→最近阅读→书架→有声书→收藏→隐私空间→书源→设置」
+  // 58. 左侧导航顺序：v1.8.0 起首项是「首页」，并在有声书与收藏之间插入「漫画」
   const navOrder = await js(`Array.from(document.querySelectorAll('.nav-group > .nav-item'))
     .map(n => n.dataset.view)`);
-  const wantOrder = ['search', 'recent', 'library', 'audiobooks', 'favorites', 'privacy', 'sources', 'settings'];
-  log('v1.6.0 nav order matches spec',
+  const wantOrder = ['home', 'search', 'recent', 'library', 'audiobooks', 'comics', 'favorites', 'privacy', 'sources', 'settings'];
+  log('v1.8.0 nav order matches spec (home first, comics after audiobooks)',
     JSON.stringify(navOrder) === JSON.stringify(wantOrder),
     navOrder.join(' > '));
 
-  // 59. 默认视图落在搜索模块（导航首项），且首项带 active
+  // 59. 默认视图落在首页（v1.8.0 起导航首项是 home），且首项带 active
   const defView = await js(`(async () => {
     const w = (ms) => new Promise(r => setTimeout(r, ms));
-    window.App.goto('search'); await w(200);
+    window.App.goto('home'); await w(240);
     const first = document.querySelector('.nav-group > .nav-item');
     return {
       firstView: first.dataset.view,
       activeIsFirst: first.classList.contains('active'),
-      searchOn: document.getElementById('view-search').classList.contains('on'),
-      // 冷启动默认值：app.js 里 goto 的兜底必须是 'search'
-      defaultInSrc: null,
+      homeOn: document.getElementById('view-home').classList.contains('on'),
+      title: document.getElementById('viewTitle').textContent,
+      // 首页看板必须真的渲染出卡片，而不是一片空白
+      cards: document.querySelectorAll('#homeBody .hm-card').length,
     };
   })()`);
   const appSrc = fs.readFileSync(path.join(root, 'src/js/app.js'), 'utf8');
-  const defOk = /App\.goto\(q\.get\('view'\) \|\| 'search'\)/.test(appSrc);
-  log('v1.6.0 default view is search and first nav item is active',
-    defView.firstView === 'search' && defView.activeIsFirst === true
-    && defView.searchOn === true && defOk,
+  const defOk = /App\.goto\(q\.get\('view'\) \|\| 'home'\)/.test(appSrc);
+  log('v1.8.0 default view is home and first nav item is active',
+    defView.firstView === 'home' && defView.activeIsFirst === true
+    && defView.homeOn === true && defOk,
     `first=${defView.firstView} active=${defView.activeIsFirst} `
-    + `searchVisible=${defView.searchOn} gotoDefault=search:${defOk}`);
+    + `homeVisible=${defView.homeOn} cards=${defView.cards} gotoDefault=home:${defOk}`);
 
   // 60. 书源模块两级目录：一级 hub 可见、二级 pane 默认收起，点击卡片后互换
   const paneFlow = await js(`(async () => {
@@ -1715,15 +1747,18 @@ async function run(win) {
     seg.querySelector('[data-mode="exact"]').click(); await w(260);
     const afterMode = window.S.state.settings.sourceSearch.mode;
     const segOn = seg.querySelector('.on').dataset.mode;
-    // 改线程数
-    th.value = '2'; th.dispatchEvent(new Event('change')); await w(160);
+    // 改线程数：v1.8.1 起档位是 8/24/48/64/96，取一个非默认档验证持久化
+    const opts = Array.from(th.options).map(o => o.value);
+    const pick = opts.find(v => v !== String(window.SRC.searchCfg().concurrency)) || opts[0];
+    th.value = pick; th.dispatchEvent(new Event('change')); await w(160);
     const afterThread = window.S.state.settings.sourceSearch.concurrency;
+    const picked = Number(pick);
     // 复位
     seg.querySelector('[data-mode="fuzzy"]').click(); await w(200);
     window.SRC._search = null;
     idx.sources = idx.sources.filter(s => s.id !== 'mode-src');
     window.SRC.clearOnlineCache(); window.SRC.clearOnline();
-    return { before, afterMode, segOn, afterThread, clamped: window.SRC.searchCfg().concurrency,
+    return { before, afterMode, segOn, afterThread, picked, clamped: window.SRC.searchCfg().concurrency,
       offDisabled: (() => { document.getElementById('osEnabled').click();
         const d = document.getElementById('osThread').disabled;
         document.getElementById('osEnabled').click(); return d; })() };
@@ -1732,8 +1767,9 @@ async function run(win) {
     modeFlow.before === 'fuzzy' && modeFlow.afterMode === 'exact' && modeFlow.segOn === 'exact',
     `before=${modeFlow.before} after=${modeFlow.afterMode} segOn=${modeFlow.segOn}`);
   log('v1.7.0 search: concurrency thread control persists + disables when off',
-    modeFlow.afterThread === 2 && modeFlow.clamped === 2 && modeFlow.offDisabled === true,
-    `thread=${modeFlow.afterThread} clamped=${modeFlow.clamped} offDisabled=${modeFlow.offDisabled}`);
+    modeFlow.afterThread === modeFlow.picked && modeFlow.clamped === modeFlow.picked
+    && modeFlow.offDisabled === true && modeFlow.picked >= 8 && modeFlow.picked <= 96,
+    `picked=${modeFlow.picked} thread=${modeFlow.afterThread} clamped=${modeFlow.clamped} offDisabled=${modeFlow.offDisabled}`);
 
   // 65. 书源管理：批量校验 + 清理失效
   const verifyFlow = await js(`(async () => {

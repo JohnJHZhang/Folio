@@ -708,7 +708,16 @@ function registerIpc() {
       mode: o.mode,
       concurrency: o.concurrency,
       page: o.page,
+      // v1.8.1：单源超时与总预算可由渲染层覆盖
+      timeout: o.timeout,
+      budget: o.budget,
       onProgress: (p) => sendToRenderer('source:searchProgress', p),
+      /*
+       * v1.8.1：增量结果。
+       * 500 多个书源一轮要跑十几分钟，等全部结束才返回的话界面一直是空的。
+       * 这里每完成一批就把累计结果推出去，渲染层边收边画。
+       */
+      onBatch: (b) => sendToRenderer('source:searchBatch', b),
     });
   });
   /* v1.7.0：批量校验书源（书源管理里清理失效条目用） */
@@ -910,9 +919,12 @@ function registerIpc() {
 
   /* ================= v1.4.0 其他平台导入 ================= */
   handle('platform:list', () => platforms.list());
+  handle('platform:caps', (id) => platforms.caps(id));
   handle('platform:qrStart', (id) => platforms.qrStart(id));
   handle('platform:qrPoll', (id, ticket) => platforms.qrPoll(id, ticket));
-  handle('platform:shelf', (id, cookie) => platforms.shelf(id, cookie));
+  // v1.8.1：多带一个关键词——无法读取私人书架的平台（书旗/喜马拉雅）
+  // 会用它在公开搜索里取回可导入的书目/专辑
+  handle('platform:shelf', (id, cookie, kw) => platforms.shelf(id, cookie, kw));
   handle('platform:tracks', (id, albumId, cookie) => platforms.tracks(id, albumId, cookie));
 
   /* ================= v1.4.0 Kindle SMTP ================= */

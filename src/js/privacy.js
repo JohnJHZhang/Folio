@@ -177,6 +177,36 @@
       </div>`;
   }
 
+  /**
+   * v1.8.1：隐私空间自带一套分组。
+   * 它不走 LIB 那套渲染（有自己的锁屏和网格），所以分组筛选条要在这里
+   * 单独画一份。分组数据仍然来自 S.shelvesOf('privacy')，与其他模块隔离。
+   */
+  function groupsBarHTML(items) {
+    const arr = S.shelvesOf ? S.shelvesOf('privacy') : [];
+    if (!arr.length) return '';
+    const cur = S.state.shelfId;
+    const cnt = (id) => items.filter((b) => b.shelfId === id).length;
+    const chips = arr.map((s) => {
+      const n = cnt(s.id);
+      return `<button class="pv-gchip ${cur === s.id ? 'on' : ''}" data-gshelf="${U.esc(s.id)}">
+        ${U.esc(s.name)}${n ? `<i>${n}</i>` : ''}</button>`;
+    }).join('');
+    const all = `<button class="pv-gchip ${!cur ? 'on' : ''}" data-gshelf="">${t('shelf.all')}</button>`;
+    return `<div class="pv-gbar">${all}${chips}</div>`;
+  }
+
+  function bindGroupsBar(root) {
+    root.querySelectorAll('[data-gshelf]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = b.dataset.gshelf || null;
+        S.state.shelfId = id || null;
+        render();
+        if (window.App && App.renderShelves) App.renderShelves();
+      });
+    });
+  }
+
   function renderEmpty(root) {
     root.innerHTML = `
       <div class="empty">
@@ -206,9 +236,14 @@
     if (!el.view) return;
     const has = S.privacyHasPassword();
     const unlocked = S.privacyUnlocked();
-    const items = S.privateBooks();
+    /* v1.8.1：隐私空间有自己的分组——当前选中的分组若不属于本模块则忽略 */
+    if (S.state.shelfId && S.shelfBelongsTo && !S.shelfBelongsTo(S.state.shelfId, 'privacy')) {
+      S.state.shelfId = null;
+    }
+    const all = S.privateBooks();
+    const items = S.state.shelfId ? all.filter((b) => b.shelfId === S.state.shelfId) : all;
 
-    if (el.count) el.count.textContent = t('privacy.count', { n: items.length });
+    if (el.count) el.count.textContent = t('privacy.count', { n: all.length });
     if (el.changeBtn) el.changeBtn.style.display = has ? '' : 'none';
     if (el.lockBtn) el.lockBtn.style.display = has && unlocked ? '' : 'none';
 
@@ -229,9 +264,27 @@
     }
 
     if (!unlocked) { renderLocked(el.body); return; }
-    if (!items.length) { renderEmpty(el.body); return; }
 
-    el.body.innerHTML = `<div class="pv-grid">${items.map(cardHTML).join('')}</div>`;
+    const bar = groupsBarHTML(all);
+    if (!items.length) {
+      if (bar) {
+        // 有分组但没有条目时，至少把筛选条画出来，否则用户无法切回「全部」
+        el.body.innerHTML = `${bar}<div class="empty">
+          <div class="art">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4.6" y="10.2" width="14.8" height="9.6" rx="2.2"/><path d="M8.1 10.2V7.6a3.9 3.9 0 0 1 7.8 0v2.6"/><circle cx="12" cy="15" r="1.15"/></svg>
+          </div>
+          <h3>${t('privacy.empty')}</h3>
+          <p>${t('privacy.emptyHint')}</p>
+        </div>`;
+        bindGroupsBar(el.body);
+        return;
+      }
+      renderEmpty(el.body);
+      return;
+    }
+
+    el.body.innerHTML = `${bar}<div class="pv-grid">${items.map(cardHTML).join('')}</div>`;
+    bindGroupsBar(el.body);
   }
 
   /* ---------- 打开条目 ---------- */

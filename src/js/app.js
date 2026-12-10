@@ -183,7 +183,7 @@
       SRC.render();
     } else if (view === 'settings') {
       $('#viewTitle').textContent = t('set.title');
-      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.7.2');
+      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.8.1');
       SETTINGS.render();
     } else if (view === 'privacy') {
       // 未设密码时先引导设置，已设密码且锁定时要求解锁
@@ -219,8 +219,13 @@
 
   /* ================= 分组（融入各模块，不再独立展示） ================= */
 
-  /** 哪些模块需要显示分组筛选入口 */
-  const GROUP_VIEWS = ['library', 'recent', 'favorites', 'audiobooks', 'comics', 'privacy'];
+  /**
+   * 哪些模块需要显示分组筛选入口。
+   * v1.8.1：收紧为「书架 / 有声书 / 漫画 / 隐私空间」四个模块——
+   * 分组数据在这四个模块之间互相独立，其余模块（最近阅读、收藏、搜索、
+   * 书源、设置）不显示分组，避免出现「同一个分组在五六个地方都能看到」。
+   */
+  const GROUP_VIEWS = ['library', 'audiobooks', 'comics', 'privacy'];
 
   /**
    * v1.8.0：分组不再是左侧独立模块，而是各模块内部的一个筛选维度。
@@ -242,14 +247,25 @@
 
   function renderShelves() {
     const box = $('#shelfList');
-    const head = box.parentNode.querySelector('.nav-header');
     if (!box) return;
+    const head = box.parentNode.querySelector('.nav-header');
     // 分组入口只在书架类模块出现，搜索/书源/设置里没有意义
     const showGroups = GROUP_VIEWS.includes(S.state.view);
     if (head) head.style.display = showGroups ? '' : 'none';
     if (!showGroups) { box.innerHTML = ''; return; }
 
-    const arr = S.shelves();
+    /*
+     * v1.8.1：只取当前模块自己的分组。
+     * 之前这里直接 S.shelves()，拿到的是全局列表——在书架建的分组会
+     * 出现在有声书、漫画、隐私空间，看起来像是"分组数据共享"。
+     */
+    const arr = S.shelvesOf ? S.shelvesOf(S.state.view) : S.shelves();
+
+    // 当前选中的分组如果不属于本模块（例如刚切换模块），自动解除筛选
+    if (S.state.shelfId && S.shelfBelongsTo && !S.shelfBelongsTo(S.state.shelfId, S.state.view)) {
+      S.state.shelfId = null;
+    }
+
     if (!arr.length) {
       box.innerHTML = `<div style="padding:8px 10px;font-size:11.5px;color:var(--text-3);line-height:1.5">
         ${esc(t('shelf.new'))}</div>`;
@@ -279,7 +295,7 @@
       n.addEventListener('click', (e) => {
         e.stopPropagation();
         const id = n.dataset.sm;
-        const s = S.shelves().find((x) => x.id === id);
+        const s = S.shelvesOf(S.state.view).find((x) => x.id === id);
         if (!s) return;
         UI.menu(e, [
           {
@@ -406,10 +422,11 @@
     });
     $('#btnImport').addEventListener('click', () => LIB.importDialog());
     $('#btnNewShelf').addEventListener('click', async () => {
+      // v1.8.1：新分组归当前模块——重名校验也只在同模块内做
       const v = await UI.prompt(t('shelf.new'), '', t('shelf.newName'));
       if (!v) { return; }
-      if (S.shelves().some((s) => s.name === v)) { UI.toast(t('msg.dupName'), 'err'); return; }
-      S.addShelf(v);
+      if (S.shelvesOf(S.state.view).some((s) => s.name === v)) { UI.toast(t('msg.dupName'), 'err'); return; }
+      S.addShelf(v, null, S.state.view);
       renderShelves(); App.refreshCounts();
       UI.toast(t('msg.shelfCreated', { name: v }));
     });
@@ -601,14 +618,24 @@
 
     // 左下角作者信息
     const ver = $('#appVersion');
-    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.7.2');
-    const gh = $('#auGithub');
-    if (gh) {
-      gh.addEventListener('click', (e) => {
+    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.8.1');
+    /*
+     * 左下角外链统一走系统浏览器。
+     * 不用 <a target="_blank">：Electron 里会新开一个应用内窗口，
+     * 而且主进程的 will-navigate 会把非 file:// 的跳转直接拦掉。
+     */
+    const links = [
+      ['#auGithub', 'https://github.com/JohnJHZhang'],
+      ['#auSite', 'https://johnjhzhang.com'],
+    ];
+    links.forEach(([sel, url]) => {
+      const n = document.querySelector(sel);
+      if (!n) return;
+      n.addEventListener('click', (e) => {
         e.preventDefault();
-        window.folio.openExternal('https://github.com/JohnJHZhang');
+        window.folio.openExternal(url);
       });
-    }
+    });
 
     // 初始视图
     const q = new URLSearchParams(location.search);
@@ -643,6 +670,8 @@
 
   window.App = App;
   window.LIB = window.LIB;
+  /* 隐私空间有自己的分组筛选条，切换后要同步左侧栏的选中态 */
+  App.renderShelves = renderShelves;
 
   document.addEventListener('DOMContentLoaded', boot);
 
