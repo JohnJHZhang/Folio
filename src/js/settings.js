@@ -586,9 +586,12 @@
     const r = await window.folio.diskUsage();
     if (r.ok) {
       $('#usageText').textContent = `${U.fmtBytes(r.data.total)} · ${t('set.files', { n: r.data.files })}`;
-      const gb = r.data.total / 1073741824;
-      $('#storageText').textContent = U.fmtBytes(r.data.total);
-      $('#storageBar').style.width = Math.min(100, Math.max(2, gb * 100)) + '%';
+      /*
+       * v1.9.0（#14）：本地存储展示从侧栏左下移到首页，
+       * 这里顺手把结果广播出去，首页与设置页共用同一次统计。
+       */
+      S.state.storageUsage = { total: r.data.total, files: r.data.files };
+      if (window.HOME && HOME.setStorage) HOME.setStorage(S.state.storageUsage);
     }
   }
 

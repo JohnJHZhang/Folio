@@ -20,6 +20,19 @@ const smtp = require('./lib/smtp');
 const platforms = require('./lib/platforms');
 const zlib = require('./lib/zlib');
 
+/*
+ * v1.9.0（#15）：版本号以 package.json 为准。
+ * 未打包运行时 app.getVersion() 返回的是 Electron 自身版本（33.4.11），
+ * 界面会把「v33.4.11」当成软件版本显示出来。打包后再回退到 app.getVersion()。
+ */
+function appVersion() {
+  try {
+    const v = require('./package.json').version;
+    if (v) return v;
+  } catch (_) { /* 打包后 package.json 可能不在，落到下一行 */ }
+  return app.getVersion();
+}
+
 const isMac = process.platform === 'darwin';
 const isDev = !app.isPackaged;
 let win = null;
@@ -231,7 +244,8 @@ function registerIpc() {
   handle('sys:info', () => ({
     platform: process.platform,
     arch: process.arch,
-    version: app.getVersion(),
+    /* v1.9.0（#15）：开发态 app.getVersion() 是 Electron 版本，改用 package.json */
+    version: appVersion(),
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,
@@ -1099,7 +1113,7 @@ ${navItems}
         filename: (c.bookTitle || 'folio-book').replace(/[^\w\u4e00-\u9fa5.-]/g, '_') + '.txt',
         data: Buffer.from(content, 'utf8'),
       };
-      c.text = c.text || ('Folio 推送：' + (c.bookTitle || ''));
+      c.text = c.text || ('竹卷 · Volumen 推送：' + (c.bookTitle || ''));
       delete c.bookId; delete c.bookTitle;
     }
     return smtp.send(c);
@@ -1136,19 +1150,19 @@ function buildMenu(labels) {
   const isMacApp = isMac;
   const template = [
     ...(isMacApp ? [{
-      label: 'Folio',
+      label: '竹卷 · Volumen',
       submenu: [
-        { role: 'about', label: t('menu.about', '关于 Folio') },
+        { role: 'about', label: t('menu.about', '关于竹卷 · Volumen') },
         { type: 'separator' },
         { label: t('menu.settings', '设置…'), accelerator: 'Cmd+,', click: () => sendToRenderer('menu:action', 'settings') },
         { type: 'separator' },
         { role: 'services', label: t('menu.services', '服务') },
         { type: 'separator' },
-        { role: 'hide', label: t('menu.hide', '隐藏 Folio') },
+        { role: 'hide', label: t('menu.hide', '隐藏竹卷 · Volumen') },
         { role: 'hideOthers', label: t('menu.hideOthers', '隐藏其他') },
         { role: 'unhide', label: t('menu.unhide', '显示全部') },
         { type: 'separator' },
-        { role: 'quit', label: t('menu.quit', '退出 Folio') },
+        { role: 'quit', label: t('menu.quit', '退出竹卷 · Volumen') },
       ],
     }] : []),
     {
@@ -1209,6 +1223,35 @@ function buildMenu(labels) {
 buildMenu(null);
 
 /* ---------------- 生命周期 ---------------- */
+
+/*
+ * v1.9.0（#15）：软件更名为「竹卷 · Volumen」。
+ * productName 变了，app.getPath('userData') 会跟着从 …/Folio 变成 …/Volumen，
+ * 老用户的书库就会整片「消失」。这里在取 userData 之前先把旧目录接过来：
+ * 新目录不存在而旧目录存在时，直接把旧目录当作 userData，
+ * 老资料库原地继续用，不做复制、不占双份磁盘。
+ */
+(function adoptLegacyUserData() {
+  try {
+    const parent = path.dirname(app.getPath('userData'));
+    const next = path.join(parent, 'Volumen');
+    const legacy = path.join(parent, 'Folio');
+    const has = (d) => { try { return fs.existsSync(d); } catch (_) { return false; } };
+    if (!has(next) && has(legacy)) {
+      app.setPath('userData', legacy);
+      return;
+    }
+    /* 两个目录都在：沿用新目录，但把旧的 library 里缺的内容补进来 */
+    if (has(next) && has(legacy)) {
+      const nextLib = path.join(next, 'library');
+      const oldLib = path.join(legacy, 'library');
+      if (!has(nextLib) && has(oldLib)) {
+        fs.cpSync(oldLib, nextLib, { recursive: true });
+      }
+    }
+  } catch (_) { /* 迁移失败不阻塞启动，最坏情况是回到空库 */ }
+})();
+
 const appRoot = path.join(app.getPath('userData'), 'library');
 
 /* 自动化验证入口（仅在设置对应环境变量时启用，正常启动完全不受影响）

@@ -1,8 +1,8 @@
 {
-  "name": "folio",
-  "productName": "Folio",
-  "version": "1.8.1",
-  "description": "Folio — Apple 风格跨平台阅读客户端 (macOS / Windows)",
+  "name": "volumen",
+  "productName": "Volumen",
+  "version": "1.9.0",
+  "description": "竹卷 · Volumen — 跨平台阅读客户端 (macOS / Windows)",
   "author": "©JohnJHZhang",
   "license": "MIT",
   "private": true,
@@ -22,8 +22,8 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.johnjhzhang.folio",
-    "productName": "Folio",
+    "appId": "com.johnjhzhang.volumen",
+    "productName": "Volumen",
     "copyright": "©JohnJHZhang",
     "asar": true,
     "directories": {
@@ -58,7 +58,7 @@
       ]
     },
     "dmg": {
-      "title": "Folio ${version}",
+      "title": "竹卷 · Volumen ${version}",
       "contents": [
         {
           "x": 140,
@@ -87,7 +87,7 @@
       ]
     },
     "portable": {
-      "artifactName": "Folio-${version}-portable.exe"
+      "artifactName": "Volumen-${version}-portable.exe"
     }
   }
 }

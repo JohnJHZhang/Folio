@@ -183,7 +183,7 @@
       SRC.render();
     } else if (view === 'settings') {
       $('#viewTitle').textContent = t('set.title');
-      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.8.1');
+      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.9.0');
       SETTINGS.render();
     } else if (view === 'privacy') {
       // 未设密码时先引导设置，已设密码且锁定时要求解锁
@@ -565,9 +565,11 @@
       const n = $(sel);
       if (n && !n.dataset.i18nPh) n.placeholder = t(ph[sel]);
     }
-    document.title = 'Folio — ' + t('app.tagline');
+    /* v1.9.0（#15）：标题跟随应用名，不再写死 */
+    const appName = t('app.name');
+    document.title = appName + ' — ' + t('app.tagline');
     const tb = $('#tbTitle');
-    if (tb) tb.textContent = 'Folio';
+    if (tb) tb.textContent = appName;
     $$('#viewSeg button')[0].title = t('tool.view.grid');
     $$('#viewSeg button')[1].title = t('tool.view.list');
     $$('#viewSeg button')[2].title = t('tool.view.compact');
@@ -631,7 +633,7 @@
 
     // 左下角作者信息
     const ver = $('#appVersion');
-    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.8.1');
+    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.9.0');
     /*
      * 左下角外链统一走系统浏览器。
      * 不用 <a target="_blank">：Electron 里会新开一个应用内窗口，

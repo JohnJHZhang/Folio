@@ -2765,6 +2765,182 @@ body.col-resizing * { cursor: col-resize !important; }
   .hm-grid, .hm-tgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* ==========================================================================
+   v1.9.0（#14）：首页改为 IT 科技展示风格
+   顶栏换成遥测状态条，模块卡带扫描线与进度环，并在此展示本地存储占用。
+   ========================================================================== */
+.hm-wrap {
+  --hm-acc: var(--accent);
+  --hm-ring: rgba(128, 128, 138, .16);
+  --hm-grid: rgba(128, 128, 138, .12);
+  padding: 10px 6px 30px;
+  max-width: 1100px;
+}
+
+/* 顶部遥测面板 */
+.hm-panel {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  padding: 14px 16px 15px;
+  overflow: hidden;
+}
+/* 网格底纹：科技面板的标志性元素，用渐变画，不增加节点 */
+.hm-panel::before {
+  content: '';
+  position: absolute; inset: 0;
+  background-image:
+    linear-gradient(var(--hm-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--hm-grid) 1px, transparent 1px);
+  background-size: 22px 22px;
+  opacity: .5;
+  mask-image: radial-gradient(ellipse at 20% 0%, #000 0%, transparent 72%);
+  pointer-events: none;
+}
+.hm-panel > * { position: relative; }
+
+.hm-panel-head { display: flex; align-items: center; gap: 10px; }
+.hm-brand { display: flex; align-items: center; gap: 8px; }
+.hm-brand-t {
+  font-size: 12px; font-weight: 720;
+  letter-spacing: .18em;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+.hm-brand-v {
+  font-size: 10px; font-weight: 600;
+  padding: 1px 6px; border-radius: 5px;
+  color: var(--accent); background: var(--accent-soft);
+  font-variant-numeric: tabular-nums;
+}
+.hm-dot-live {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, .6);
+  animation: hmPulse 2.4s ease-out infinite;
+}
+@keyframes hmPulse {
+  0% { box-shadow: 0 0 0 0 rgba(34,197,94,.5); }
+  70% { box-shadow: 0 0 0 7px rgba(34,197,94,0); }
+  100% { box-shadow: 0 0 0 0 rgba(34,197,94,0); }
+}
+.hm-brand-r {
+  margin-left: auto;
+  font-size: 11.5px; color: var(--text-3);
+}
+
+/* 四格读数 */
+.hm-cells {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.hm-cell {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(128, 128, 138, .06);
+  border-left: 2px solid var(--hm-acc);
+}
+.hm-cell-k {
+  font-size: 10px; font-weight: 620;
+  letter-spacing: .09em; text-transform: uppercase;
+  color: var(--text-3);
+}
+.hm-cell-v {
+  font-size: 19px; font-weight: 680;
+  letter-spacing: -.02em; margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.hm-cell-d { font-size: 10.5px; color: var(--text-3); margin-top: 3px; }
+
+/* 模块卡：扫描线 + 进度环 */
+.hm-card { position: relative; overflow: hidden; }
+.hm-scan {
+  position: absolute; inset: 0;
+  background: linear-gradient(115deg, transparent 40%, var(--accent-soft) 50%, transparent 60%);
+  transform: translateX(-120%);
+  transition: transform .6s var(--ease);
+  pointer-events: none;
+}
+.hm-card:hover .hm-scan { transform: translateX(120%); }
+.hm-card .hm-code {
+  margin-left: auto;
+  font-size: 9px; font-weight: 700;
+  letter-spacing: .12em;
+  color: var(--text-3);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  opacity: .6;
+}
+.hm-main { display: flex; align-items: flex-start; gap: 10px; }
+.hm-left { flex: 1 1 auto; min-width: 0; }
+.hm-ring-wrap { flex: 0 0 auto; }
+.hm-ring {
+  border-radius: 50%;
+  display: grid; place-items: center;
+  position: relative;
+}
+.hm-ring-in {
+  width: 76%; height: 76%;
+  border-radius: 50%;
+  background: var(--card);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.02em;
+}
+.hm-ring-in i { font-size: 8px; font-style: normal; opacity: .55; margin-left: 1px; }
+
+/* 双栏：时长 + 存储 */
+.hm-2col {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 11px;
+  margin-top: 4px;
+}
+.hm-ph { display: flex; align-items: center; gap: 8px; }
+.hm-ph-t {
+  font-size: 10.5px; font-weight: 640;
+  letter-spacing: .07em; text-transform: uppercase;
+  color: var(--text-3);
+}
+.hm-time .hm-tgrid { margin-top: 11px; gap: 9px; }
+.hm-time .hm-tcard { background: rgba(128, 128, 138, .055); border-color: transparent; }
+
+.hm-store { padding: 14px 16px 15px; }
+.hm-store-v {
+  font-size: 15px; font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.02em;
+}
+.hm-store-bar {
+  height: 4px; border-radius: 2px;
+  background: rgba(128, 128, 138, .18);
+  margin-top: 11px; overflow: hidden;
+}
+.hm-store-bar i {
+  display: block; height: 100%;
+  background: linear-gradient(90deg, var(--accent), #22c55e);
+  border-radius: 2px;
+  transition: width .5s var(--ease);
+}
+.hm-store-f { font-size: 10.5px; color: var(--text-3); margin-top: 6px; }
+.hm-store-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px; margin: 11px 0 12px;
+}
+.hm-sp { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.hm-sp-k { color: var(--text-3); flex: 1 1 auto; min-width: 0; }
+.hm-sp-v { font-variant-numeric: tabular-nums; font-weight: 560; }
+
+/* 首页两个面板统一圆角 */
+.hm-panel.hm-time { padding: 14px 16px 15px; }
+
+@media (max-width: 900px) {
+  .hm-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hm-2col { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ---------------- v1.8.0：详情页追更区块 ---------------- */
 .d-follow {
   margin-top: 12px; padding: 11px 12px 10px;
