@@ -5,6 +5,37 @@
   const SET = {};
 
   const ACCENTS = ['blue', 'graphite', 'teal', 'indigo', 'rose', 'amber'];
+
+  /*
+   * v1.9.0（#7）：设置项按二级分类归并。
+   * 原来十几个分组一路平铺，找一项要滚很久；现在左侧选分类，右侧只显示该类的分组。
+   * 一个分类可以包含多个 .set-group（例如「外观与阅读」含外观 / 阅读 / 壁纸三块）。
+   */
+  const SET_CATS = {
+    general: ['general'],
+    appearance: ['appearance', 'reading', 'wallpaper'],
+    storage: ['storage', 'download'],
+    backup: ['backup', 'webdav'],
+    platform: ['platform'],
+    about: ['about'],
+  };
+
+  let setCat = 'general';
+
+  function showSetCat(cat) {
+    const groups = SET_CATS[cat] || ['general'];
+    setCat = cat;
+    $$('#setNav .sn-item').forEach((b) => b.classList.toggle('on', b.dataset.set === cat));
+    $$('#setBody .set-group').forEach((g) => {
+      g.classList.toggle('hide', !groups.includes(g.dataset.set));
+    });
+    const body = $('#setBody');
+    if (body) body.scrollTop = 0;
+    const host = $('#view-settings');
+    if (host) host.scrollTop = 0;
+  }
+  SET.showSetCat = showSetCat;
+  SET.groupOf = () => setCat;
   const ACCENT_COLOR = {
     blue: '#0071e3', graphite: '#636366', teal: '#0f9b8e',
     indigo: '#5a54d6', rose: '#d05070', amber: '#b8801a',
@@ -124,36 +155,40 @@
       }));
     }
 
-    // v1.8.0：阅读器浮层里的内置字体按钮（两个字重、字形中性，放最前面）
-    const biSeg = $('#rdFontBuiltin');
-    if (biSeg) {
-      biSeg.innerHTML = builtinList.map((f) => `
-        <button data-f="${esc(f.key)}" style="flex:1;font-family:'${esc(f.family)}'">${esc(t(f.name).slice(0, 10))}</button>`).join('');
-      biSeg.classList.toggle('hide', !builtinList.length);
-      U.$$('#rdFontBuiltin button').forEach((b) => b.addEventListener('click', () => {
-        S.state.settings.readerFont = b.dataset.f;
-        S.saveSettings();
-        U.$$('#rdFontBuiltin button').forEach((x) => x.classList.toggle('on', x === b));
-        U.$$('#rdFontSeg button').forEach((x) => x.classList.remove('on'));
-        U.$$('#rdFontCustom button').forEach((x) => x.classList.remove('on'));
-        if (window.RD) window.RD.applyStyle && window.RD.applyStyle();
-      }));
-    }
+    /*
+     * v1.9.0（#13）：阅读器浮层的字体选项改为下拉。
+     * 原来这里是三组并排按钮（内置 / 系统 / 自定义），字体一多就挤成好几行，
+     * 把浮层顶得很长。现在复用设置页那套 optgroup 分组，只填一个 select。
+     */
+    const rdSel = $('#rdFontSel');
+    if (rdSel) {
+      const groups = [];
+      if (builtinList.length) {
+        groups.push([t('font.group.builtin'),
+          builtinList.map((f) => [f.key, t(f.name)])]);
+      }
+      groups.push([t('font.group.system'), builtinSys.map(([v, l]) => [v, l])]);
+      if (fontsCache.length) {
+        groups.push([t('font.group.custom'),
+          fontsCache.map((f) => [f.family, f.name])]);
+      }
+      rdSel.innerHTML = groups.map(([label, items]) =>
+        `<optgroup label="${esc(label)}">` +
+        items.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('') +
+        '</optgroup>').join('');
+      // 当前值若已被删除，落到内置默认，避免下拉显示成空白
+      const known = groups.some(([, items]) => items.some(([v]) => v === st.readerFont));
+      if (!known) st.readerFont = fallback;
+      rdSel.value = st.readerFont;
 
-    // 阅读器浮层里的自定义字体按钮
-    const seg = $('#rdFontCustom');
-    if (seg) {
-      seg.innerHTML = fontsCache.map((f) => `
-        <button data-f="${esc(f.family)}" style="flex:1;font-family:'${esc(f.family)}'">${esc(f.name).slice(0, 8)}</button>`).join('');
-      seg.classList.toggle('hide', !fontsCache.length);
-      U.$$('#rdFontCustom button').forEach((b) => b.addEventListener('click', () => {
-        S.state.settings.readerFont = b.dataset.f;
+      rdSel.addEventListener('change', () => {
+        st.readerFont = rdSel.value;
         S.saveSettings();
-        U.$$('#rdFontCustom button').forEach((x) => x.classList.toggle('on', x === b));
-        U.$$('#rdFontSeg button').forEach((x) => x.classList.remove('on'));
-        U.$$('#rdFontBuiltin button').forEach((x) => x.classList.remove('on'));
-        if (window.RD) window.RD.applyStyle && window.RD.applyStyle();
-      }));
+        if (window.RD) {
+          if (RD.applyStyle) RD.applyStyle();
+          if (RD.syncFontSel) RD.syncFontSel();
+        }
+      });
     }
   }
 
@@ -583,6 +618,10 @@
   /* ---------------- 事件绑定 ---------------- */
   SET.init = function () {
     const st = () => S.state.settings;
+
+    /* v1.9.0（#7）：设置页二级分类导航 */
+    $$('#setNav .sn-item').forEach((b) => b.addEventListener('click', () => showSetCat(b.dataset.set)));
+    showSetCat('general');
 
     $('#themeSel').addEventListener('change', (e) => {
       st().theme = e.target.value;

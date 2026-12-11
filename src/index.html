@@ -697,7 +697,21 @@
             </div>
 
             <!-- 通用 -->
-            <div class="set-group">
+            <!--
+              v1.9.0（#7）：设置项太多，原来十来个分组一路平铺，找一项要滚很久。
+              现在拆成左侧二级分类 + 右侧内容两栏，每类只显示自己的卡片。
+            -->
+            <div class="set-layout">
+              <nav class="set-nav" id="setNav">
+                <button class="sn-item on" data-set="general" data-i18n="set.cat.general">通用</button>
+                <button class="sn-item" data-set="appearance" data-i18n="set.cat.appearance">外观与阅读</button>
+                <button class="sn-item" data-set="storage" data-i18n="set.cat.storage">存储与缓存</button>
+                <button class="sn-item" data-set="backup" data-i18n="set.cat.backup">备份与同步</button>
+                <button class="sn-item" data-set="platform" data-i18n="set.cat.platform">平台与推送</button>
+                <button class="sn-item" data-set="about" data-i18n="set.cat.about">关于</button>
+              </nav>
+              <div class="set-body" id="setBody">
+            <div class="set-group" data-set="general">
               <h3 data-i18n="set.general">通用</h3>
               <div class="set-card">
                 <div class="set-row">
@@ -714,7 +728,7 @@
             </div>
 
             <!-- 外观 -->
-            <div class="set-group">
+            <div class="set-group" data-set="appearance">
               <h3 data-i18n="set.appearance">外观</h3>
               <div class="set-card">
                 <div class="set-row">
@@ -744,7 +758,7 @@
             </div>
 
             <!-- 阅读 -->
-            <div class="set-group">
+            <div class="set-group" data-set="reading">
               <h3 data-i18n="set.reading">阅读</h3>
               <div class="set-card">
                 <div class="set-row">
@@ -832,7 +846,7 @@
             </div>
 
             <!-- 壁纸 -->
-            <div class="set-group">
+            <div class="set-group" data-set="wallpaper">
               <h3 data-i18n="set.wallpaper">背景壁纸</h3>
               <div class="set-card" id="wpCard">
                 <div class="wp-block">
@@ -886,7 +900,7 @@
             </div>
 
             <!-- 存储 -->
-            <div class="set-group">
+            <div class="set-group" data-set="storage">
               <h3 data-i18n="set.storage">存储</h3>
               <div class="set-card">
                 <div class="set-row">
@@ -910,7 +924,7 @@
             </div>
 
             <!-- 下载与缓存管理 -->
-            <div class="set-group">
+            <div class="set-group" data-set="download">
               <h3 data-i18n="set.download">下载与缓存</h3>
               <div class="set-card">
                 <div class="set-row">
@@ -953,7 +967,7 @@
             </div>
 
             <!-- 备份管理 -->
-            <div class="set-group">
+            <div class="set-group" data-set="backup">
               <h3 data-i18n="set.backup2">备份管理</h3>
               <div class="set-card">
                 <div class="set-row">
@@ -978,7 +992,7 @@
             </div>
 
             <!-- WebDAV 管理 -->
-            <div class="set-group">
+            <div class="set-group" data-set="webdav">
               <h3 data-i18n="set.webdav">WebDAV 管理</h3>
               <div class="set-card">
                 <div class="set-row">
@@ -1031,7 +1045,7 @@
             </div>
 
             <!-- v1.8.0：Kindle 推送从「其他平台导入」挪到设置 -->
-            <div class="set-group">
+            <div class="set-group" data-set="platform">
               <div class="sg-head">
                 <h3 data-i18n="import.kindle">Kindle 推送</h3>
                 <p data-i18n="set.kindleDesc">通过 SMTP 把书籍推送到 Kindle 邮箱，可在阅读器里切换发送的书籍。</p>
@@ -1070,7 +1084,7 @@
             </div>
 
             <!-- 关于 -->
-            <div class="set-group">
+            <div class="set-group" data-set="about">
               <h3 data-i18n="set.about">关于</h3>
               <div class="set-card">
                 <div class="about-card">
@@ -1080,6 +1094,8 @@
                   <div class="about-desc" data-i18n="set.privacy">所有书籍与设置均保存在本机，不上传任何数据。</div>
                   <div class="about-meta" id="aboutMeta"></div>
                 </div>
+              </div>
+            </div>
               </div>
             </div>
           </div>
@@ -1168,15 +1184,12 @@
   </div>
   <div class="p-sep"></div>
   <div class="p-title" data-i18n="reader.font">字体</div>
-  <!-- v1.8.0：内置开源字体，随安装包分发，排在系统字体之前 -->
-  <div class="seg rd-font-builtin" id="rdFontBuiltin" style="margin-bottom:8px;width:100%"></div>
-  <div class="seg" id="rdFontSeg" style="margin-bottom:10px;width:100%">
-    <button data-f="serif" style="flex:1">Serif</button>
-    <button data-f="sans" style="flex:1">Sans</button>
-    <button data-f="kai" style="flex:1">Kai</button>
-  </div>
-  <!-- 已导入的自定义字体 -->
-  <div class="seg rd-font-custom hide" id="rdFontCustom" style="margin-bottom:10px;width:100%"></div>
+  <!--
+    v1.9.0（#13）：原来是三层并排按钮（内置字体一组、衬线/无衬线/楷体一组、
+    已导入字体一组），字体一多就挤成好几行、还把浮层顶得老长。
+    现在合并成单个下拉，按「内置 / 系统 / 自定义」分组，和设置页同一套选项。
+  -->
+  <select class="select rd-font-sel" id="rdFontSel" style="width:100%;margin-bottom:10px"></select>
   <div class="p-title" data-i18n="reader.theme">配色</div>
   <div class="rd-themes" id="rdThemes">
     <div class="rd-theme-sw" data-rd="light" data-i18n="reader.normal">常规</div>

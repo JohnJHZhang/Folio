@@ -379,9 +379,14 @@ body.has-wp .titlebar {
 
 /* 独立搜索模块：搜索框升格为页面级主控件 */
 .search-hero {
-  padding: 4px 0 20px;
+  /*
+   * v1.9.0（#2）：收紧首屏留白。
+   * 原来下内边距 20 + 下外边距 18，加上筛选 12、facet 9、历史 4，
+   * 首屏正文区 488px 里被控件吃掉 176px（36%）。这里整体收一档。
+   */
+  padding: 2px 0 13px;
   border-bottom: 1px solid var(--line);
-  margin-bottom: 18px;
+  margin-bottom: 12px;
 }
 .search-hero .search {
   width: 100%;
@@ -403,7 +408,7 @@ body.has-wp .titlebar {
 /* 搜索筛选栏：年份 / 语言 / 格式 / 排序 */
 .search-filters {
   display: flex; align-items: center; gap: 10px;
-  margin-top: 12px; flex-wrap: wrap;
+  margin-top: 9px; flex-wrap: wrap;
 }
 .sf-item { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .sf-lbl {
@@ -426,7 +431,13 @@ body.has-wp .titlebar {
 /* v1.9.0：隐私空间的升降序按钮沿用同一套箭头翻转语义 */
 #privSortDir.flip svg { transform: rotate(180deg); }
 #sfDir svg { transition: transform .18s var(--ease); }
-.search-facet-line { margin-top: 9px; min-height: 18px; }
+/*
+ * v1.9.0（#2）：facet 行没有选中任何筛选时不该占位。
+ * 原来固定 min-height:18px，空闲时白占一行高度；改成空则完全收起，
+ * 有内容才撑开（:empty 只认真空节点，所以 JS 侧不写空字符串即可）。
+ */
+.search-facet-line { margin-top: 8px; }
+.search-facet-line:empty { display: none; margin: 0; }
 
 /* v1.8.0：搜索历史 */
 .search-history {
@@ -1089,6 +1100,51 @@ html[data-theme="dark"] .chip.warn { color: #e0b354; }
    Settings view
    ========================================================================== */
 .set-wrap { max-width: 720px; margin: 0 auto; padding-bottom: 40px; }
+
+/* ==========================================================================
+   v1.9.0（#7）：设置页二级分类 —— 左导航 + 右内容
+   十来个分组平铺太长，改成左侧选分类、右侧只出该类卡片。
+   ========================================================================== */
+.set-wrap { max-width: 920px; }
+.set-layout {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  gap: 26px;
+  align-items: start;
+}
+.set-nav {
+  position: sticky; top: 4px;
+  display: flex; flex-direction: column; gap: 2px;
+  padding-right: 4px;
+}
+.sn-item {
+  display: block; width: 100%;
+  text-align: left;
+  padding: 8px 11px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: default;
+  transition: background .14s var(--ease), color .14s var(--ease);
+}
+.sn-item:hover { background: var(--bg-sunken); color: var(--text); }
+.sn-item.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  border-color: var(--accent-ring);
+}
+.set-body { min-width: 0; }
+.set-body .set-group.hide { display: none; }
+
+/* 窄窗口退化为单列，导航横排 */
+@media (max-width: 780px) {
+  .set-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .set-nav { position: static; flex-direction: row; flex-wrap: wrap; }
+  .sn-item { width: auto; }
+}
 .set-group { margin-bottom: 26px; }
 .set-group > h3 {
   font-size: 11px; font-weight: 640; letter-spacing: .07em; text-transform: uppercase;
@@ -1851,9 +1907,15 @@ input[type="range"]::-webkit-slider-thumb {
 /* 搜索框下方的在线检索开关条 */
 .online-switch {
   display: flex; align-items: center; gap: 8px;
-  margin: 0 0 12px;
-  padding: 7px 11px;
-  border-radius: 10px;
+  /*
+   * v1.9.0（#2）：高度压到 34px、外边距收到 9px。
+   * 这条工具栏只承载开关与三个下拉，原来 45px 高 + 12px 下边距，
+   * 在 820 高的窗口里白占掉 57px。
+   */
+  margin: 0 0 9px;
+  padding: 4px 9px;
+  min-height: 34px;
+  border-radius: 9px;
   background: var(--bg-sunken);
   border: 1px solid var(--line);
 }

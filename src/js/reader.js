@@ -33,9 +33,25 @@
 
   let audioURL = null;
 
+  /*
+   * v1.9.0（#13）：字体选项改成下拉后，回填只剩「把当前值写进 select」。
+   * 单独抽出来是因为设置页改字体、删字体后都要同步这里。
+   */
+  function syncFontSel() {
+    const sel = $('#rdFontSel');
+    if (!sel) return;
+    const want = S.state.settings.readerFont;
+    if (want && sel.value !== want) {
+      // 值不在当前选项里（字体被删了）就保持原样，避免下拉显示成空
+      if ([...sel.options].some((o) => o.value === want)) sel.value = want;
+    }
+  }
+  RD.syncFontSel = syncFontSel;
+
   function applyStyle() {
     const st = S.state.settings;
     const root = $('#reader');
+    /* 主题落在 body 容器上，具体配色由 .reader[data-rd=…] 这套变量决定 */
     root.dataset.rd = st.readerTheme || 'light';
     const page = $('#rdPage');
     page.style.setProperty('--rd-fs', st.fontSize + 'px');
@@ -57,9 +73,8 @@
     $('#rdPadV').textContent = st.pageMargin;
     // v1.8.0：版心宽度三档的选中态回填
     U.$$('#rdWidthSeg button').forEach((b) => b.classList.toggle('on', b.dataset.w === wideMode));
-    U.$$('#rdFontSeg button').forEach((b) => b.classList.toggle('on', b.dataset.f === st.readerFont));
-    U.$$('#rdFontBuiltin button').forEach((b) => b.classList.toggle('on', b.dataset.f === st.readerFont));
-    U.$$('#rdFontCustom button').forEach((b) => b.classList.toggle('on', b.dataset.f === st.readerFont));
+    /* v1.9.0（#13）：字体选项已改为下拉，回填就是设一次 value */
+    syncFontSel();
     U.$$('#rdThemes .rd-theme-sw').forEach((b) => b.classList.toggle('on', b.dataset.rd === st.readerTheme));
   }
 
@@ -321,13 +336,10 @@
       applyStyle(); S.saveSettings();
     }));
 
-    U.$$('#rdFontSeg button').forEach((b) => b.addEventListener('click', () => {
-      st().readerFont = b.dataset.f;
-      U.$$('#rdFontSeg button').forEach((x) => x.classList.toggle('on', x === b));
-      U.$$('#rdFontBuiltin button').forEach((x) => x.classList.remove('on'));
-      U.$$('#rdFontCustom button').forEach((x) => x.classList.remove('on'));
-      applyStyle(); S.saveSettings();
-    }));
+    /*
+     * v1.9.0（#13）：字体选项已合并成下拉，change 事件由 settings.js
+     * 填充选项时统一绑定，这里不再单独处理按钮点击。
+     */
 
     U.$$('#rdThemes .rd-theme-sw').forEach((b) => b.addEventListener('click', () => {
       st().readerTheme = b.dataset.rd;

@@ -1066,9 +1066,14 @@
     if (cfg.year !== 'all') bits.push(`${t('search.year')}: ${cfg.year === 'unknown' ? t('search.unknownYear') : cfg.year}`);
     if (cfg.lang !== 'all') bits.push(`${t('search.lang')}: ${LANG_LABEL[cfg.lang] || cfg.lang}`);
     if (cfg.format !== 'all') bits.push(`${t('search.format')}: ${cfg.format}`);
+    /*
+     * v1.9.0（#2）：没有生效筛选时整行留空。
+     * 原来固定渲染一句「未选择筛选条件」之类的提示，白白占掉一行高度；
+     * 空字符串让 CSS 的 :empty 收起这一行（见 .search-facet-line）。
+     */
     box.innerHTML = bits.length
       ? `<span class="chip accent">${ICON.filter || ''}${esc(bits.join(' · '))}</span>`
-      : `<span class="sf-hint">${esc(t('search.facetHint'))}</span>`;
+      : '';
   };
 
   LIB.bindSearchFilters = function () {

@@ -604,7 +604,8 @@ async function run(win) {
       window.SETTINGS.renderFontOptions();
       out.inSelect = !!document.querySelector('#fontSel option[value="' + out.family + '"]');
       out.inList = document.querySelectorAll('#fontList .font-item').length;
-      out.inSeg = !!document.querySelector('#rdFontCustom button[data-f="' + out.family + '"]');
+      /* v1.9.0（#13）：阅读器浮层的字体按钮已合并成下拉，改查下拉里有没有这一项 */
+      out.inSeg = !!document.querySelector('#rdFontSel option[value="' + out.family + '"]');
       // 应用到阅读器
       window.S.state.settings.readerFont = out.family;
       const page = document.getElementById('rdPage');
@@ -616,7 +617,7 @@ async function run(win) {
     })()`);
     log('font import + readable name', fontRes.import.ok && fontRes.nameReadable,
       fontRes.import.ok ? fontRes.import.data.name : fontRes.import.error);
-    log('font list + select + reader segment', fontRes.count >= 1 && fontRes.inSelect && fontRes.inList >= 1 && fontRes.inSeg,
+    log('font list + select + reader dropdown', fontRes.count >= 1 && fontRes.inSelect && fontRes.inList >= 1 && fontRes.inSeg,
       `count=${fontRes.count} select=${fontRes.inSelect} list=${fontRes.inList} seg=${fontRes.inSeg}`);
     log('custom font actually loads (CSP + MIME)', fontRes.loaded === true, `family=${fontRes.family} loaded=${fontRes.loaded}`);
     log('custom font applied to reader', fontRes.applied === true, fontRes.rdFont.slice(0, 60));
