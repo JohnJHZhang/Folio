@@ -90,16 +90,63 @@
     if (!strip) return;
     if (!state.open) { strip.innerHTML = ''; return; }
     const total = state.pages.length;
-    if (total > 400) { strip.innerHTML = ''; return; }
-    strip.innerHTML = state.pages.map((p, i) =>
-      `<div class="cm-thumb ${i === state.index ? 'on' : ''}" data-i="${i}">
-        <img src="${pageUrl(p.rel)}" alt="" loading="lazy">
-        <span>${i + 1}</span>
-      </div>`).join('');
-    U.$$('.cm-thumb', strip).forEach((n) => n.addEventListener('click', () => {
-      go(Number(n.dataset.i), true);
-    }));
+    /*
+     * v1.9.0（#9）：取消「超过 400 页就不给缩略图」的限制。
+     * 长漫画恰恰最需要索引，直接砍掉等于把功能关死。
+     * 改成窗口化渲染：只挂当前页附近的一段，其余用占位撑出滚动高度，
+     * 页码与位置都不变，几千页也不会卡。
+     */
+    if (!total) { strip.innerHTML = ''; return; }
+    renderStripWindow(true);
+  }
+
+  /* 窗口化缩略图的锚点：当前渲染的起止页 */
+  const STRIP_WIN = 80;
+
+  function renderStripWindow(reset) {
+    const strip = $('#cmStrip');
+    if (!strip || !state.open) return;
+    const total = state.pages.length;
+    if (!total) return;
+    if (total <= STRIP_WIN * 2) {
+      strip.innerHTML = state.pages.map((p, i) =>
+        `<div class="cm-thumb ${i === state.index ? 'on' : ''}" data-i="${i}">
+          <img src="${pageUrl(p.rel)}" alt="" loading="lazy">
+          <span>${i + 1}</span>
+        </div>`).join('');
+      bindThumbs(strip);
+      syncThumbActive();
+      return;
+    }
+    /* 大图集：以当前页为中心开一个窗口，上下各留 30 页 */
+    const half = Math.floor(STRIP_WIN / 2);
+    const from = Math.max(0, Math.min(state.index - half, total - STRIP_WIN));
+    const to = Math.min(total, from + STRIP_WIN);
+    if (!reset && from === strip.dataset.from && to === strip.dataset.to) return;
+    strip.dataset.from = from;
+    strip.dataset.to = to;
+    const topPad = from * 84;              // 缩略图高 78 + 间距 6
+    const botPad = (total - to) * 84;
+    strip.innerHTML =
+      `<div class="cm-strip-pad" style="height:${topPad}px"></div>` +
+      state.pages.slice(from, to).map((p, k) => {
+        const i = from + k;
+        return `<div class="cm-thumb ${i === state.index ? 'on' : ''}" data-i="${i}">
+          <img src="${pageUrl(p.rel)}" alt="" loading="lazy">
+          <span>${i + 1}</span>
+        </div>`;
+      }).join('') +
+      `<div class="cm-strip-pad" style="height:${botPad}px"></div>`;
+    bindThumbs(strip);
     syncThumbActive();
+  }
+
+  function bindThumbs(strip) {
+    U.$$('.cm-thumb', strip).forEach((n) => {
+      if (n.dataset.bound) return;
+      n.dataset.bound = '1';
+      n.addEventListener('click', () => go(Number(n.dataset.i), true));
+    });
   }
 
   /** 跳到第 i 页：滚动到该页顶部 */
@@ -132,6 +179,8 @@
         state.index = i;
         updateHud();
         saveProgress();
+        /* v1.9.0（#9）：翻到窗口外时把缩略图窗口挪过去 */
+        renderStripWindow(false);
       }
     });
   }
@@ -259,5 +308,7 @@
   };
 
   CM.state = state;
+  /* v1.9.0（#9）：缩略图窗口渲染供调试与冒烟测试触发 */
+  CM._renderStrip = () => renderStripWindow(true);
   window.CM = CM;
 })();

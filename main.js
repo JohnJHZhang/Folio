@@ -573,27 +573,34 @@ function registerIpc() {
     const baseId = store.hashId(filePath + st.size + st.mtimeMs);
     const title = path.basename(filePath, path.extname(filePath));
     const buf = fs.readFileSync(filePath);
-    const pages = [];
+    let pages = [];
 
+    /*
+     * v1.9.0（#3）：漫画导入提速。
+     * 原实现拿到一页就 writeFileSync 一页 —— 同步阻塞 IO，500 页的漫画要等
+     * 好几十秒，界面全程无响应。现在先把待写页收集起来，再交给 store 的
+     * 批量异步写入（并发 16），等待时间叠在一起，落盘结果完全一致。
+     */
     if (kind === 'zip') {
       const z = comic.readComicZip(buf);
+      const batch = [];
       z.pageNames.forEach((name, i) => {
         const data = z.read(name);
         if (!data || !data.length) return;
         const pext = path.extname(name).toLowerCase() || '.jpg';
-        const rel = store.writeComicPage(baseId, i + 1, data, pext);
-        pages.push({ index: i + 1, rel, url: store.fileUrl(rel), bytes: data.length });
+        batch.push({ index: i + 1, data, ext: pext });
       });
+      pages = await store.writeComicPages(baseId, batch);
     } else if (kind === 'pdf') {
       const p = comic.readComicPdf(buf);
+      const batch = [];
       let i = 0;
       for (const img of p.pages) {
         i++;
         if (!img.ext) continue;
-        const rel = store.writeComicPage(baseId, i, img.data, img.ext);
-        pages.push({ index: i, rel, url: store.fileUrl(rel), bytes: img.data.length,
-          width: img.width, height: img.height });
+        batch.push({ index: i, data: img.data, ext: img.ext, width: img.width, height: img.height });
       }
+      pages = await store.writeComicPages(baseId, batch);
       if (!pages.length) {
         store.deleteComicDir(baseId);
         throw new Error('该 PDF 未包含可提取的图片页');
@@ -601,6 +608,9 @@ function registerIpc() {
     }
 
     if (!pages.length) throw new Error('没有解析出任何页面');
+
+    /* 批量写入只回 rel，这里统一补上可访问 URL，保持与旧结构一致 */
+    pages = pages.map((p) => Object.assign({}, p, { url: store.fileUrl(p.rel) }));
 
     // 页面清单落盘，打开时不必再扫描目录
     store.saveBookText(baseId, pages.map((p) => ({ title: 'Page ' + p.index, rel: p.rel, text: '' })));

@@ -1217,9 +1217,15 @@
     <button class="icon-btn" id="cmStripBtn" title="缩略图" data-i18n-title="comic.thumbs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="6" width="5" height="12" rx="1"/><rect x="10" y="6" width="5" height="12" rx="1"/><rect x="17" y="6" width="4" height="12" rx="1"/></svg></button>
   </div>
 
-  <div class="cm-stage flow fit-width" id="cmStage"></div>
-
-  <div class="cm-strip" id="cmStrip"></div>
+  <!--
+    v1.9.0（#9）：缩略图从底部横排改为左侧竖排。
+    左右分栏后，缩略图始终在左侧可见，翻页时不必低头去找底部条，
+    长条漫画也更符合「左边索引、右边正文」的阅读习惯。
+  -->
+  <div class="cm-body">
+    <aside class="cm-strip" id="cmStrip"></aside>
+    <div class="cm-stage flow fit-width" id="cmStage"></div>
+  </div>
 
   <div class="cm-foot">
     <button class="cm-nav" id="cmPrev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg></button>
