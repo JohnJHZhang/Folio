@@ -1108,8 +1108,9 @@ async function run(win) {
   log('sidebar author box (©ID + GitHub + version)',
     author.exists && author.id === 'JohnJHZhang' &&
     /^v\d+\.\d+\.\d+$/.test(author.ver) &&
-    author.href === 'https://github.com/JohnJHZhang' &&
-    author.text === 'github.com/JohnJHZhang',
+    /* v1.9.0：仓库更名 Volumen，左下角外链从用户主页改为项目仓库 */
+    author.href === 'https://github.com/JohnJHZhang/Volumen' &&
+    author.text === 'github.com/JohnJHZhang/Volumen',
     `id=${author.id} ver=${author.ver} href=${author.href}`);
 
   // 31. 有声书 / 隐私空间 i18n 五语齐全

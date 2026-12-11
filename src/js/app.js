@@ -640,7 +640,8 @@
      * 而且主进程的 will-navigate 会把非 file:// 的跳转直接拦掉。
      */
     const links = [
-      ['#auGithub', 'https://github.com/JohnJHZhang'],
+      /* v1.9.0：仓库已更名 Volumen，左下角直指项目仓库 */
+      ['#auGithub', 'https://github.com/JohnJHZhang/Volumen'],
       ['#auSite', 'https://johnjhzhang.com'],
     ];
     links.forEach(([sel, url]) => {

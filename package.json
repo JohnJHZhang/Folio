@@ -6,6 +6,14 @@
   "author": "©JohnJHZhang",
   "license": "MIT",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JohnJHZhang/Volumen.git"
+  },
+  "homepage": "https://github.com/JohnJHZhang/Volumen",
+  "bugs": {
+    "url": "https://github.com/JohnJHZhang/Volumen/issues"
+  },
   "main": "main.js",
   "scripts": {
     "start": "electron .",

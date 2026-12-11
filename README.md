@@ -12,6 +12,8 @@
 - **支持平台**：macOS 11.0+（Apple Silicon / Intel）、Windows 10+（64 位）
 - **界面语言**：简体中文 · 繁體中文 · English · 한국어 · 日本語
 - **设计基调**：首页为 IT 遥测看板风格，内容页保持 Apple 简约风格
+- **仓库**：[github.com/JohnJHZhang/Volumen](https://github.com/JohnJHZhang/Volumen)（原 `Folio`，GitHub 会自动重定向）
+- **下载**：[Releases](https://github.com/JohnJHZhang/Volumen/releases) · [变更记录](CHANGELOG.md)
 
 ---
 
