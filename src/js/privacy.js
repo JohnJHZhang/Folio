@@ -36,6 +36,12 @@
     el.count = q('privCount');
     el.changeBtn = q('privChangePass');
     el.lockBtn = q('privLockNow');
+    /* v1.9.0：隐私空间补齐的视图 / 排序 / 类型筛选 / 新建分组 */
+    el.viewSeg = q('privViewSeg');
+    el.sort = q('privSort');
+    el.sortDir = q('privSortDir');
+    el.typeFilter = q('privType');
+    el.newShelf = q('privNewShelf');
   }
 
   function showErr(msg) {
@@ -164,17 +170,164 @@
   }
 
   /* ---------- 视图渲染 ---------- */
-  function cardHTML(b) {
-    const kind = U.typeKey(b);
-    const cover = b.cover
+
+  /* v1.9.0：隐私空间的显示偏好，跟随隐私空间自己的记录，不与书架共用 */
+  const SORTS = [
+    ['added', 'tool.sort.added'], ['title', 'tool.sort.title'], ['author', 'tool.sort.author'],
+    ['words', 'tool.sort.words'], ['progress', 'tool.sort.progress'],
+    ['size', 'tool.sort.size'], ['recent', 'tool.sort.recent'],
+  ];
+  const TYPES = [
+    ['all', 'filter.all'], ['book', 'filter.book'], ['text', 'filter.text'],
+    ['comic', 'filter.comic'], ['audiobook', 'type.audiobook'], ['audio', 'type.audio'],
+  ];
+
+  function pref() {
+    if (!S.state.settings.privacy || typeof S.state.settings.privacy !== 'object') {
+      S.state.settings.privacy = { passwordHash: '', salt: '', locked: true };
+    }
+    const p = S.state.settings.privacy;
+    if (!p.viewMode) p.viewMode = 'grid';
+    if (!p.sortKey) p.sortKey = 'added';
+    if (!p.sortDir) p.sortDir = 'desc';
+    if (!p.filterType) p.filterType = 'all';
+    return p;
+  }
+
+  /** 填充排序 / 类型两个下拉，并按当前偏好选中 */
+  function fillSelects() {
+    const p = pref();
+    if (el.sort && !el.sort.options.length) {
+      el.sort.innerHTML = SORTS
+        .map(([k, lk]) => `<option value="${k}">${U.esc(t(lk))}</option>`).join('');
+    }
+    if (el.typeFilter && !el.typeFilter.options.length) {
+      el.typeFilter.innerHTML = TYPES
+        .map(([k, lk]) => `<option value="${k}">${U.esc(t(lk))}</option>`).join('');
+    }
+    if (el.sort) el.sort.value = p.sortKey;
+    if (el.typeFilter) el.typeFilter.value = p.filterType;
+    if (el.sortDir) {
+      // 升序时把箭头翻个面，和书架排序按钮的视觉语言保持一致
+      el.sortDir.classList.toggle('flip', p.sortDir === 'asc');
+      el.sortDir.title = t('tool.sort') + ' · ' + t(p.sortDir === 'asc' ? 'tool.asc' : 'tool.desc');
+    }
+    if (el.viewSeg) {
+      U.$$('button', el.viewSeg).forEach((b) => b.classList.toggle('on', b.dataset.pvm === p.viewMode));
+    }
+  }
+
+  /** 按隐私空间自己的偏好过滤 + 排序（不读写书架的 sortKey / filterType） */
+  function shape(list) {
+    const p = pref();
+    let out = list.slice();
+    if (p.filterType && p.filterType !== 'all') {
+      out = out.filter((b) => U.typeKey(b) === p.filterType);
+    }
+    const dir = p.sortDir === 'asc' ? 1 : -1;
+    const key = p.sortKey;
+    const val = (b) => {
+      switch (key) {
+        case 'title': return (b.title || '').toLowerCase();
+        case 'author': return (b.author || '').toLowerCase();
+        // 漫画按页数参与"字数"排序，与书架保持一致
+        case 'words': return b.words || (b.comic && b.comic.pageCount) || 0;
+        case 'progress': return b.progress || 0;
+        case 'size': return b.bytes || 0;
+        case 'recent': return b.lastReadAt || 0;
+        default: return b.addedAt || 0;
+      }
+    };
+    out.sort((a, b) => {
+      const va = val(a), vb = val(b);
+      if (va === vb) return 0;
+      if (typeof va === 'string') return va.localeCompare(vb) * dir;
+      return (va < vb ? -1 : 1) * dir;
+    });
+    return out;
+  }
+
+  function coverOf(b) {
+    return b.cover
       ? `<img src="folio-file:///${encodeURI(String(b.cover).replace(/\\/g, '/'))}" alt="">`
       : U.genCoverHTML(b, 'sm');
+  }
+
+  function cardHTML(b) {
+    const kind = U.typeKey(b);
     return `
       <div class="pv-card" data-id="${b.id}" title="${U.esc(b.title || '')}">
-        <div class="pv-cover">${cover}<span class="pv-kind">${t('type.' + kind)}</span></div>
+        <div class="pv-cover">${coverOf(b)}<span class="pv-kind">${t('type.' + kind)}</span></div>
         <div class="pv-nm">${U.esc(b.title || '')}</div>
         <div class="pv-au">${U.esc(b.author || '—')}</div>
       </div>`;
+  }
+
+  /* v1.9.0：列表 / 紧凑 / 表格三种视图 —— 隐私空间此前只有网格，用户无法切换 */
+  function listHTML(items) {
+    return `<div class="list">${items.map((b) => {
+      const prog = Math.round((b.progress || 0) * 100);
+      return `
+        <div class="list-row" data-id="${b.id}">
+          <div class="thumb">${coverOf(b)}</div>
+          <div class="col-main">
+            <div class="r-title">${U.esc(b.title || '')}</div>
+            <div class="r-meta">
+              ${b.author ? `<span>${U.esc(b.author)}</span>` : ''}
+              <span>${t('type.' + U.typeKey(b))}</span>
+              <span>${U.esc(b.format || '')}</span>
+            </div>
+          </div>
+          <div class="col-prog"><div class="prog-ring">${prog > 0 ? prog + '%' : '—'}</div></div>
+        </div>`;
+    }).join('')}</div>`;
+  }
+
+  function compactHTML(items) {
+    return `<div class="compact">${items.map((b) => {
+      const prog = Math.round((b.progress || 0) * 100);
+      return `
+        <div class="crow" data-id="${b.id}">
+          <span class="cdot"${prog > 0 ? '' : ' style="opacity:0"'}></span>
+          <span class="ct">${U.esc(b.title || '')}</span>
+          <span class="ca">${U.esc(b.author || '—')}</span>
+          <span class="cs">${prog > 0 ? prog + '%' : '—'}</span>
+        </div>`;
+    }).join('')}</div>`;
+  }
+
+  function tableHTML(items) {
+    return `<div class="table-wrap"><table class="tbl">
+      <colgroup>
+        <col><col style="width:130px"><col style="width:88px">
+        <col style="width:84px"><col style="width:128px">
+      </colgroup>
+      <thead><tr>
+        <th>${U.esc(t('tool.sort.title'))}</th>
+        <th>${U.esc(t('tool.sort.author'))}</th>
+        <th style="text-align:right">${U.esc(t('tool.sort.words'))}</th>
+        <th style="text-align:right">${U.esc(t('tool.sort.progress'))}</th>
+        <th>${U.esc(t('tool.sort.added'))}</th>
+      </tr></thead><tbody>
+      ${items.map((b) => {
+        const prog = Math.round((b.progress || 0) * 100);
+        const n = b.type === 'comic' && b.comic && b.comic.pageCount
+          ? U.fmtNum(b.comic.pageCount) : b.words ? U.fmtNum(b.words) : '—';
+        return `<tr data-id="${b.id}">
+          <td><div class="t-flex"><div class="t-mini">${coverOf(b)}</div>
+            <div><div class="t-title">${U.esc(b.title || '')}</div>
+            <div style="font-size:10.5px;color:var(--text-3);margin-top:1px">${U.esc(b.format || '')}</div></div></div></td>
+          <td style="color:var(--text-2)">${U.esc(b.author || '—')}</td>
+          <td class="t-num">${n}</td>
+          <td class="t-num">${prog > 0 ? prog + '%' : '—'}</td>
+          <td style="color:var(--text-3);font-size:11px">${U.fmtDate(b.addedAt).slice(0, 16)}</td>
+        </tr>`;
+      }).join('')}
+      </tbody></table></div>`;
+  }
+
+  function gridHTML(items) {
+    return `<div class="pv-grid">${items.map(cardHTML).join('')}</div>`;
   }
 
   /**
@@ -207,17 +360,6 @@
     });
   }
 
-  function renderEmpty(root) {
-    root.innerHTML = `
-      <div class="empty">
-        <div class="art">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4.6" y="10.2" width="14.8" height="9.6" rx="2.2"/><path d="M8.1 10.2V7.6a3.9 3.9 0 0 1 7.8 0v2.6"/><circle cx="12" cy="15" r="1.15"/></svg>
-        </div>
-        <h3>${t('privacy.empty')}</h3>
-        <p>${t('privacy.emptyHint')}</p>
-      </div>`;
-  }
-
   function renderLocked(root) {
     root.innerHTML = `
       <div class="empty">
@@ -241,11 +383,22 @@
       S.state.shelfId = null;
     }
     const all = S.privateBooks();
-    const items = S.state.shelfId ? all.filter((b) => b.shelfId === S.state.shelfId) : all;
+    const inShelf = S.state.shelfId ? all.filter((b) => b.shelfId === S.state.shelfId) : all;
+    const items = shape(inShelf);
 
     if (el.count) el.count.textContent = t('privacy.count', { n: all.length });
     if (el.changeBtn) el.changeBtn.style.display = has ? '' : 'none';
     if (el.lockBtn) el.lockBtn.style.display = has && unlocked ? '' : 'none';
+
+    /*
+     * v1.9.0：锁屏 / 未设密码时，工具栏（视图切换、排序、筛选、新建分组）
+     * 全部隐藏——此时它们既无内容可作用，也会泄露「这里有多少东西」。
+     */
+    const showTools = has && unlocked;
+    const tools = [el.viewSeg, el.sort, el.sortDir, el.typeFilter, el.newShelf];
+    tools.forEach((n) => { if (n) n.style.display = showTools ? '' : 'none'; });
+
+    fillSelects();
 
     if (!has) {
       // 还没设密码
@@ -266,24 +419,32 @@
     if (!unlocked) { renderLocked(el.body); return; }
 
     const bar = groupsBarHTML(all);
+    const p = pref();
+    /*
+     * v1.9.0：按隐私空间自己的视图模式渲染。
+     * 四种渲染都要能承载分组筛选条，所以统一拼在内容前面。
+     */
     if (!items.length) {
-      if (bar) {
-        // 有分组但没有条目时，至少把筛选条画出来，否则用户无法切回「全部」
-        el.body.innerHTML = `${bar}<div class="empty">
+      const empty = `
+        <div class="empty">
           <div class="art">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4.6" y="10.2" width="14.8" height="9.6" rx="2.2"/><path d="M8.1 10.2V7.6a3.9 3.9 0 0 1 7.8 0v2.6"/><circle cx="12" cy="15" r="1.15"/></svg>
           </div>
-          <h3>${t('privacy.empty')}</h3>
-          <p>${t('privacy.emptyHint')}</p>
+          <h3>${t(inShelf.length ? 'empty.filtered' : 'privacy.empty')}</h3>
+          <p>${t(inShelf.length ? 'empty.filteredDesc' : 'privacy.emptyHint')}</p>
         </div>`;
-        bindGroupsBar(el.body);
-        return;
-      }
-      renderEmpty(el.body);
+      // 有分组但没有条目时，至少把筛选条画出来，否则用户无法切回「全部」
+      el.body.innerHTML = `${bar}${empty}`;
+      bindGroupsBar(el.body);
       return;
     }
 
-    el.body.innerHTML = `${bar}<div class="pv-grid">${items.map(cardHTML).join('')}</div>`;
+    const mode = p.viewMode;
+    const bodyHTML = mode === 'list' ? listHTML(items)
+      : mode === 'compact' ? compactHTML(items)
+      : mode === 'table' ? tableHTML(items)
+      : gridHTML(items);
+    el.body.innerHTML = `${bar}${bodyHTML}`;
     bindGroupsBar(el.body);
   }
 
@@ -325,17 +486,74 @@
       render();
     });
 
+    /* ---------- v1.9.0：视图切换 / 排序 / 类型筛选 / 新建分组 ---------- */
+    if (el.viewSeg) {
+      U.$$('button', el.viewSeg).forEach((b) => {
+        b.addEventListener('click', () => {
+          const p = pref();
+          p.viewMode = b.dataset.pvm || 'grid';
+          S.saveSettings();
+          render();
+        });
+      });
+    }
+    if (el.sort) {
+      el.sort.addEventListener('change', () => {
+        const p = pref();
+        p.sortKey = el.sort.value;
+        // 换排序字段时重置方向：文本类升序更自然，数值类降序更常用
+        p.sortDir = (p.sortKey === 'title' || p.sortKey === 'author') ? 'asc' : 'desc';
+        S.saveSettings();
+        render();
+      });
+    }
+    if (el.sortDir) {
+      el.sortDir.addEventListener('click', () => {
+        const p = pref();
+        p.sortDir = p.sortDir === 'asc' ? 'desc' : 'asc';
+        S.saveSettings();
+        render();
+      });
+    }
+    if (el.typeFilter) {
+      el.typeFilter.addEventListener('change', () => {
+        const p = pref();
+        p.filterType = el.typeFilter.value;
+        S.saveSettings();
+        render();
+      });
+    }
+    if (el.newShelf) {
+      el.newShelf.addEventListener('click', async () => {
+        const name = await UI.prompt(t('shelf.new'), '', t('shelf.newName'));
+        if (!name) return;
+        // 重名校验只在隐私空间这个模块内做，别撞到书架的同名分组
+        if (S.shelvesOf('privacy').some((s) => s.name === name)) {
+          UI.toast(t('msg.dupName'), 'err');
+          return;
+        }
+        S.addShelf(name, null, 'privacy');
+        if (window.App && App.renderShelves) App.renderShelves();
+        UI.toast(t('msg.shelfCreated', { name }));
+        render();
+      });
+    }
+
+    /*
+     * v1.9.0：四种视图的行容器都是 [data-id]，这里统一用 data-id 取条目，
+     * 不再只认 .pv-card —— 否则切到列表/紧凑/表格后点击就没有反应了。
+     */
     el.body && el.body.addEventListener('click', (e) => {
-      const card = e.target.closest('.pv-card');
-      if (!card) return;
-      openItem(card.dataset.id);
+      const host = e.target.closest('[data-id]');
+      if (!host || e.target.closest('[data-gshelf]')) return;
+      openItem(host.dataset.id);
     });
 
     el.body && el.body.addEventListener('contextmenu', (e) => {
-      const card = e.target.closest('.pv-card');
-      if (!card) return;
+      const host = e.target.closest('[data-id]');
+      if (!host) return;
       e.preventDefault();
-      const id = card.dataset.id;
+      const id = host.dataset.id;
       const b = S.findBook(id);
       UI.menuAt({ x: e.clientX, y: e.clientY }, [
         { label: t('privacy.moveOut'), icon: 'unlock', onClick: () => {

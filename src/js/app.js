@@ -577,6 +577,17 @@
     $('#btnDetail').title = t('detail.title');
     $('#btnImport').title = t('tool.import');
     $('#btnNewShelf').title = t('shelf.new');
+    /* v1.9.0：隐私空间工具栏的 title 也要随语言切换 */
+    const pvSeg = $$('#privViewSeg button');
+    ['grid', 'list', 'compact', 'table'].forEach((m, i) => {
+      if (pvSeg[i]) pvSeg[i].title = t('tool.view.' + m);
+    });
+    const pvSort = $('#privSort');
+    if (pvSort) pvSort.title = t('tool.sort');
+    const pvType = $('#privType');
+    if (pvType) pvType.title = t('tool.filter');
+    const pvNew = $('#privNewShelf');
+    if (pvNew) pvNew.title = t('shelf.new');
     $('#rdTocBtn').title = t('reader.toc');
     $('#rdFull').title = t('reader.fullscreen');
     $('#rdSet').title = t('reader.settings');

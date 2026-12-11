@@ -66,11 +66,15 @@ function registerProtocol() {
         '.aac': 'audio/aac', '.wav': 'audio/wav', '.flac': 'audio/flac',
         '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
         '.wma': 'audio/x-ms-wma', '.aiff': 'audio/aiff', '.aif': 'audio/aiff',
+        /* v1.9.0：mp4 容器同时给 audio/video 两个 MIME，<audio> 与 <video> 都能播 */
+        '.mp4': 'audio/mp4', '.m4v': 'audio/mp4',
+        '.mpg': 'video/mpeg', '.mpeg': 'video/mpeg', '.mov': 'video/quicktime',
+        '.webm': 'video/webm', '.mkv': 'video/x-matroska',
       };
       const type = MIME[ext];
-      // 音频自建响应：显式给出 Content-Length 并自行处理 Range，
+      // 音频/视频自建响应：显式给出 Content-Length 并自行处理 Range，
       // 交给 net.fetch 透传时 Chromium 拿不到长度会返回 duration=Infinity
-      if (type && type.startsWith('audio/')) {
+      if (type && (type.startsWith('audio/') || type.startsWith('video/'))) {
         const size = fs.statSync(abs).size;
         const range = req.headers.get('Range') || req.headers.get('range');
         if (range) {
@@ -458,9 +462,22 @@ function registerIpc() {
 
   /* --- 有声书：多音轨作为一个条目 --- */
   handle('audio:importBook', async (filePaths) => {
-    const list = (Array.isArray(filePaths) ? filePaths : [filePaths]).filter(Boolean);
+    /*
+     * v1.9.0：兼容三种入参形态。
+     * 渲染层历史上传过 { paths: [...] }（见 library.js 的 importPaths），
+     * 旧代码却只认数组，于是 path.extname() 收到一个对象，抛出
+     * 「The "path" argument must be of type string. Received an instance of Object」。
+     * 这里统一拆包：{ paths } / 数组 / 单个字符串。
+     */
+    const raw = (filePaths && !Array.isArray(filePaths) && typeof filePaths === 'object' && Array.isArray(filePaths.paths))
+      ? filePaths.paths
+      : filePaths;
+    const list = (Array.isArray(raw) ? raw : [raw])
+      .flat(Infinity)
+      .filter((f) => typeof f === 'string' && f);
     if (!list.length) throw new Error('没有选择文件');
-    const AUDIO_EXT = ['.mp3', '.m4a', '.m4b', '.wav', '.aac', '.flac', '.ogg', '.opus', '.wma', '.aiff'];
+    /* v1.9.0：新增 .mp4 —— 视频容器里的音轨同样能直接播放，用户常把整本有声书存成 mp4 */
+    const AUDIO_EXT = ['.mp3', '.m4a', '.m4b', '.wav', '.aac', '.flac', '.ogg', '.opus', '.wma', '.aiff', '.mp4', '.m4v'];
     const tracks = [];
     let totalBytes = 0;
     for (const fp of list) {

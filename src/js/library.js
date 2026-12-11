@@ -1127,10 +1127,10 @@
       { label: t('menu.importComic'), icon: 'image', hint: 'CBZ · PDF', onClick: () => LIB.importFiles('comic') },
       { sep: true },
       {
-        label: t('type.audiobook'), icon: 'headphone', hint: 'MP3 · M4A · FLAC',
+        label: t('type.audiobook'), icon: 'headphone', hint: 'MP3 · M4A · MP4',
         onClick: () => LIB.importFiles('audiobook'),
       },
-      { label: t('menu.importAudio'), icon: 'audio', hint: 'MP3 · M4A · WAV', onClick: () => LIB.importFiles('audio') },
+      { label: t('menu.importAudio'), icon: 'audio', hint: 'MP3 · M4A · MP4', onClick: () => LIB.importFiles('audio') },
       { sep: true },
       { label: t('menu.importSource'), icon: 'globe', onClick: () => { window.SRC && window.SRC.focusImport(); } },
     ];
@@ -1140,9 +1140,9 @@
 
   LIB.importFiles = async function (kind) {
     const filters = kind === 'audio'
-      ? [{ name: '音频', extensions: ['mp3', 'm4a', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma'] }]
+      ? [{ name: '音频', extensions: ['mp3', 'm4a', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'mp4'] }]
       : kind === 'audiobook'
-        ? [{ name: '有声书音频', extensions: ['mp3', 'm4a', 'm4b', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff'] }]
+        ? [{ name: '有声书音频', extensions: ['mp3', 'm4a', 'm4b', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'mp4', 'm4v'] }]
         : kind === 'comic'
           ? [{ name: '漫画', extensions: ['cbz', 'zip', 'pdf', 'cbt'] }]
           : [{ name: '文本与电子书', extensions: ['epub', 'mobi', 'azw3', 'azw', 'txt', 'md', 'markdown', 'text', 'log', 'htm', 'html', 'rtf'] }];
@@ -1154,15 +1154,25 @@
   const COMIC_EXT = ['cbz', 'pdf', 'cbt', 'zip'];
   /* v1.8.0：新增 mobi / azw3 / azw —— 三者同为 PalmDOC 容器，走 lib/mobi.js */
   const BOOK_EXT = ['epub', 'mobi', 'azw3', 'azw', 'txt', 'md', 'markdown', 'text', 'log', 'htm', 'html'];
-  const AUDIO_EXT = ['mp3', 'm4a', 'wav', 'aac', 'flac', 'ogg', 'opus'];
-  const ABOOK_EXT = ['mp3', 'm4a', 'm4b', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff'];
+  const AUDIO_EXT = ['mp3', 'm4a', 'wav', 'aac', 'flac', 'ogg', 'opus', 'mp4'];
+  /* v1.9.0：有声书加 .mp4 —— 很多整套有声书是视频容器封装的音频 */
+  const ABOOK_EXT = ['mp3', 'm4a', 'm4b', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'mp4', 'm4v'];
 
   LIB.importPaths = async function (files, forced) {
     const books = [], texts = [], audios = [], comics = [], abooks = [], errors = [];
     for (const f of files) {
       const ext = (f.split('.').pop() || '').toLowerCase();
+      /*
+       * v1.9.0：有声书导入走独立通道。
+       * 以前只有 AUDIO_EXT 一条路径，导致「导入有声书」实际导入成了单集音频，
+       * 条目类型是 audio 而非 audiobook，在有声书模块里看不到（那里期望多轨条目）。
+       * 现在：用户明确选了「有声书」就强制 audiobook；拖拽/批量导入时
+       * m4b / mp4 / m4v 这类天然属于有声书的扩展名也归到 audiobook。
+       */
+      const ABOOK_ONLY = ['m4b', 'mp4', 'm4v'];
       const kind = forced || (BOOK_EXT.includes(ext) ? 'book'
         : COMIC_EXT.includes(ext) ? 'comic'
+        : ABOOK_ONLY.includes(ext) ? 'audiobook'
         : AUDIO_EXT.includes(ext) ? 'audio' : '');
       if (!kind) { errors.push(f); continue; }
       const r = kind === 'book' ? await window.folio.importBook(f)
@@ -1171,14 +1181,50 @@
         : kind === 'audiobook' ? await window.folio.importAudiobook({ paths: [f] })
         : await window.folio.importAudio(f);
       if (r.ok) {
-        if (r.data.book) books.push(r.data.book);
+        if (r.data && r.data.book) books.push(r.data.book);
         else if (kind === 'comic') comics.push(r.data);
         else if (kind === 'audio') audios.push(r.data);
-        else if (kind === 'audiobook') abooks.push(r.data.book || r.data);        else texts.push(r.data);
+        else if (kind === 'audiobook') abooks.push(r.data.book || r.data);
+        else texts.push(r.data);
       } else errors.push(r.error || f);
     }
     const all = books.concat(texts, audios, comics, abooks);
     for (const b of all) S.upsertBook(b);
+
+    /*
+     * v1.9.0 修复「导入后书架 / 图书 / 有声书不显示」(#4)。
+     * 根因不是导入失败——文件确实落盘、索引也确实写进去了；而是导入完成的
+     * 瞬间，当前的筛选条件把新条目挡住了：
+     *   · 停在某个分组里 → 新书 shelfId 为空，被 state.shelfId 过滤掉
+     *   · 类型筛选是「文本/图书」→ 导入的漫画/有声书被 filterType 过滤掉
+     *   · 搜索框还留着上次的关键词 → 被 state.query 过滤掉
+     * 表现就是「导入成功但书架上什么都没有」，用户只会判定为导入坏了。
+     *
+     * 这里在导入成功后主动清掉这三层筛选，并把视图切到新内容所属的模块，
+     * 保证用户导入完一定能看到刚导入的东西。
+     */
+    if (all.length) {
+      const kindOf = (b) => typeKey(b);
+      const kinds = new Set(all.map(kindOf));
+      // 目标模块：全是有声书/音频 → 有声书；全是漫画 → 漫画；否则书架
+      let target = 'library';
+      if ([...kinds].every((k) => k === 'audiobook' || k === 'audio')) target = 'audiobooks';
+      else if ([...kinds].every((k) => k === 'comic')) target = 'comics';
+
+      S.state.shelfId = null;
+      S.state.query = '';
+      if (S.state.settings.filterType !== 'all') {
+        S.state.settings.filterType = 'all';
+        S.saveSettings();
+      }
+      const si = $('#searchInput');
+      if (si) si.value = '';
+      // 只有当前不在目标模块时才切换，避免打断用户停留在原视图的意图
+      if (S.state.view !== target) {
+        if (window.App && App.goto) App.goto(target);
+      }
+    }
+
     if (books.length) UI.toast(t('msg.imported', { n: books.length }));
     if (texts.length) UI.toast(t('msg.importedText', { n: texts.length }));
     if (audios.length) UI.toast(t('msg.importedAudio', { n: audios.length }));

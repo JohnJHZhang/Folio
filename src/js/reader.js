@@ -94,9 +94,15 @@
     if (!sessionStart) sessionStart = Date.now();
     const total = S.state.chapters.length || 1;
     const sc = $('#rdScroll');
-    const inChap = sc && sc.scrollHeight > sc.clientHeight
-      ? sc.scrollTop / Math.max(1, sc.scrollHeight - sc.clientHeight)
-      : 0;
+    /*
+     * v1.9.0：内容不足一屏时（scrollHeight <= clientHeight）没有可滚动区间，
+     * 此时用户其实已经「看完了本页」，按本页读完计。原来直接取 0，
+     * 在字号调大 / 边距调宽后容易整章挤进一屏，进度就一直是 0%。
+     */
+    const scrollable = sc ? sc.scrollHeight - sc.clientHeight : 0;
+    const inChap = sc && scrollable > 1
+      ? sc.scrollTop / scrollable
+      : (sc && sc.scrollHeight > 0 ? 1 : 0);
     const frac = clamp((S.state.chapterIndex + inChap) / total, 0, 1);
     const pct = Math.round(frac * 100);
     $('#rdPct').textContent = pct + '%';
@@ -124,9 +130,36 @@
     audioURL = null;
 
     const root = $('#reader');
+    /*
+     * v1.9.0：进入前先记下是否本来就在阅读中。
+     * 以前这里一上来就 root.classList.add('on')，后面若因为「没有正文」提前
+     * return，整屏就停在一个空白的阅读器上：顶栏 3.2s 后自动隐藏，用户既
+     * 看不到内容也找不到返回按钮——这正是搜索里双击打开时看到的画面。
+     */
+    const wasOpen = root.classList.contains('on');
+    /* 兜底：任何提前退出都要把界面恢复原状，不能留半屏残影 */
+    const bail = (msg) => {
+      if (msg) UI.toast(msg, 'err');
+      if (!wasOpen) {
+        root.classList.remove('on');
+        $('#rdPop').classList.remove('on');
+        $('#rdToc').classList.remove('on');
+        document.body.style.overflow = '';
+      }
+      S.state.activeBook = wasOpen ? S.state.activeBook : null;
+      if (window.REST) REST.setActive('text', false);
+      return false;
+    };
+
     root.classList.add('on');
     document.body.style.overflow = 'hidden';
     $('#rdTitle').textContent = b.title;
+    /*
+     * v1.9.0：每次打开都把顶栏显出来。
+     * 上一次关窗前可能停在「已隐藏」状态（hide 类没被清掉），
+     * 于是重新打开时顶栏一直是隐藏的，用户找不到返回按钮。
+     */
+    $('#rdBar').classList.remove('hide');
     applyStyle();
 
     // 音频
@@ -163,12 +196,13 @@
       $('#rdChTitle').textContent = t('reader.textHint');
       const r = await window.folio.bookChaptersText(b.id);
       const txt = r.ok && r.data && r.data.length ? r.data[0].text : (b.preview || '');
+      if (!txt) return bail(t('reader.noContent', { name: b.title }));
       $('#rdText').textContent = txt;
       $('#rdFoot').classList.remove('hide');
       $('#rdPos').textContent = `${U.fmtNum(b.words || 0)}`;
       $('#rdPct').textContent = '—';
       $('#rdScroll').scrollTop = 0;
-      return;
+      return true;
     }
 
     // 书籍
@@ -176,13 +210,24 @@
     $('#rdText').style.fontFamily = '';
     $('#rdFoot').classList.remove('hide');
     const r = await window.folio.bookChapters(b.id);
-    if (!r.ok) { UI.toast(t('msg.err', { msg: r.error }), 'err'); return; }
-    S.state.chapters = r.data.chapters || [];
+    if (!r.ok) { return bail(t('msg.err', { msg: r.error })); }
+    S.state.chapters = (r.data && r.data.chapters) || [];
+    /*
+     * v1.9.0：没有正文章节时不要静默 return。
+     * 网络书籍在「还没下载正文」的形态下就是 chapters=0 —— 此时必须明确
+     * 告诉用户去下载，而不是把一个空白阅读器留在屏幕上。
+     */
+    if (!S.state.chapters.length) {
+      return bail(t('reader.noContent', { name: b.title }));
+    }
     S.state.chapterIndex = clamp(b.lastChapter || 0, 0, Math.max(0, S.state.chapters.length - 1));
     renderToc();
     await RD.goChapter(S.state.chapterIndex, false);
     // v1.8.0：进入阅读界面即开始累计久读提醒的时长
     if (window.REST) REST.setActive('text', true);
+    /* v1.9.0：正文已就绪，启动顶栏自动隐藏计时（只对非空正文生效） */
+    if (typeof RD._showBars === 'function') RD._showBars();
+    return true;
   };
 
   function renderToc() {
@@ -350,6 +395,12 @@
       $('#rdBar').classList.remove('hide');
       $('#rdFoot').classList.remove('hide');
       clearTimeout(hideTimer);
+      /*
+       * v1.9.0：正文为空时不隐藏顶栏。
+       * 空白页面上用户没有滚动、没有移动鼠标的理由，一隐藏就只剩一片白，
+       * 连「退出阅读」都点不到。这里把「必须有返回入口」作为硬约束。
+       */
+      if (!String($('#rdText').textContent || '').trim()) return;
       hideTimer = setTimeout(() => {
         if ($('#rdPop').classList.contains('on')) return;
         $('#rdBar').classList.add('hide');
@@ -358,6 +409,8 @@
     };
     $('#reader').addEventListener('mousemove', showBars);
     $('#reader').addEventListener('wheel', showBars, { passive: true });
+    /* 打开阅读器后也主动启动一次计时，否则不动鼠标时顶栏永远不会自动隐藏 */
+    RD._showBars = showBars;
   };
 
   RD.applyStyle = applyStyle;

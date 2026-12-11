@@ -46,7 +46,13 @@
     detailOpen: true,
     sidebarOpen: true,
     // 隐私空间：passwordHash 为空表示未设密码
-    privacy: { passwordHash: '', salt: '', locked: true },
+    privacy: { passwordHash: '', salt: '', locked: true, 
+      /*
+       * v1.9.0：隐私空间自己的显示偏好。
+       * 不复用 viewMode / sortKey —— 那是书架的偏好，隐私空间是独立模块，
+       * 用户可能在书架用网格、在隐私空间用列表，两者互不干扰。
+       */
+      viewMode: 'grid', sortKey: 'added', sortDir: 'desc', filterType: 'all' },
     // 有声书播放器偏好
     audio: { rate: 1, volume: 0.8 },
     // 壁纸：light/dark 各自一套清晰度参数
@@ -620,6 +626,19 @@
     // v1.8.0：漫画独立成模块，书架 / 最近阅读 / 收藏 不再混入漫画
     if (state.view !== 'comics' && state.view !== 'privacy') {
       list = list.filter((b) => U.typeKey(b) !== 'comic');
+    }
+    /*
+     * v1.9.0：有声书（含单集音频）同样独立成模块。
+     * 之前只在 audiobooks 视图里「额外包含」audio/audiobook，却没有在其他
+     * 视图里排除它们，于是导入的 mp3 会同时出现在书架和有声书两处——
+     * 用户在书架里看到一堆「没有正文的音频」，观感就是导入出了问题。
+     * 隐私空间例外：那里是用户自己挑进去的，什么类型都应照原样显示。
+     */
+    if (state.view !== 'audiobooks' && state.view !== 'privacy') {
+      list = list.filter((b) => {
+        const k = U.typeKey(b);
+        return k !== 'audiobook' && k !== 'audio';
+      });
     }
 
     if (state.view === 'favorites') list = list.filter((b) => b.favorite);

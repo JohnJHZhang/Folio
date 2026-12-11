@@ -180,6 +180,8 @@
       'reader.center': '居中宽度', 'reader.wide': '全宽', 'reader.settings': '阅读设置',
       'reader.audioHint': '语音素材可直接播放',
       'reader.textHint': '文本素材原文预览',
+      // v1.9.0：没有正文时明确提示，避免留下空白阅读器
+      'reader.noContent': '「{name}」还没有可阅读的正文，请先从书源下载或重新导入文件。',
       'reader.searchInBook': '书中搜索', 'reader.noMatch': '无匹配结果',
       'reader.bookmark': '书签', 'reader.saved': '已保存进度',
       'set.title': '设置', 'set.general': '通用', 'set.language': '界面语言',
@@ -535,6 +537,8 @@
       'reader.center': '置中寬度', 'reader.wide': '全寬', 'reader.settings': '閱讀設定',
       'reader.audioHint': '語音素材可直接播放',
       'reader.textHint': '文字素材原文預覽',
+      // v1.9.0
+      'reader.noContent': '「{name}」尚無可閱讀的正文，請先從書源下載或重新匯入檔案。',
       'reader.searchInBook': '書中搜尋', 'reader.noMatch': '無相符結果',
       'reader.bookmark': '書籤', 'reader.saved': '已儲存進度',
       'set.title': '設定', 'set.general': '一般', 'set.language': '介面語言',
@@ -891,6 +895,8 @@
       'reader.fullscreen': 'Full screen', 'reader.exitFullscreen': 'Exit full screen',
       'reader.center': 'Centered', 'reader.wide': 'Full width', 'reader.settings': 'Reading settings',
       'reader.audioHint': 'Audio file — ready to play', 'reader.textHint': 'Raw text preview',
+      // v1.9.0
+      'reader.noContent': '“{name}” has no readable content yet. Download it from a source or import the file again.',
       'reader.searchInBook': 'Search in book', 'reader.noMatch': 'No matches',
       'reader.bookmark': 'Bookmark', 'reader.saved': 'Progress saved',
       'set.title': 'Settings', 'set.general': 'General', 'set.language': 'Language',
@@ -1252,6 +1258,8 @@
       'reader.fullscreen': '전체 화면', 'reader.exitFullscreen': '전체 화면 종료',
       'reader.center': '가운데 폭', 'reader.wide': '전체 폭', 'reader.settings': '읽기 설정',
       'reader.audioHint': '오디오 파일을 바로 재생할 수 있습니다', 'reader.textHint': '원문 미리보기',
+      // v1.9.0
+      'reader.noContent': '“{name}”에 아직 읽을 본문이 없습니다. 책 소스에서 내려받거나 파일을 다시 가져오세요.',
       'reader.searchInBook': '책 안에서 검색', 'reader.noMatch': '일치하는 항목 없음',
       'reader.bookmark': '책갈피', 'reader.saved': '진행률 저장됨',
       'set.title': '설정', 'set.general': '일반', 'set.language': '언어',
@@ -1613,6 +1621,8 @@
       'reader.fullscreen': '全画面', 'reader.exitFullscreen': '全画面を終了',
       'reader.center': '中央幅', 'reader.wide': '全幅', 'reader.settings': '読書設定',
       'reader.audioHint': '音声ファイルをそのまま再生できます', 'reader.textHint': '原文プレビュー',
+      // v1.9.0
+      'reader.noContent': '「{name}」にはまだ読める本文がありません。書源からダウンロードするか、ファイルを再取り込みしてください。',
       'reader.searchInBook': '本文内を検索', 'reader.noMatch': '一致する箇所がありません',
       'reader.bookmark': 'しおり', 'reader.saved': '進捗を保存しました',
       'set.title': '設定', 'set.general': '一般', 'set.language': '表示言語',

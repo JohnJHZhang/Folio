@@ -423,6 +423,8 @@ body.has-wp .titlebar {
 .sf-spacer { flex: 1 1 auto; }
 #sfDir { width: 27px; height: 27px; }
 #sfDir.flip svg { transform: rotate(180deg); }
+/* v1.9.0：隐私空间的升降序按钮沿用同一套箭头翻转语义 */
+#privSortDir.flip svg { transform: rotate(180deg); }
 #sfDir svg { transition: transform .18s var(--ease); }
 .search-facet-line { margin-top: 9px; min-height: 18px; }
 
@@ -1404,7 +1406,13 @@ input[type="range"]::-webkit-slider-thumb {
   transition: opacity .22s var(--ease);
 }
 .rd-foot > * { -webkit-app-region: no-drag; }
-.rd-foot.hide { opacity: 0; pointer-events: none; height: 0; border: none; }
+/*
+ * v1.9.0：隐藏底栏时不再把高度收成 0。
+ * 原来 `.rd-foot.hide { height: 0 }` 会让正文容器在 3.2s 后突然变高，
+ * 正在阅读的那一页会随之上跳——滚动位置被重新夹紧，阅读进度随之丢失。
+ * 改为「透明 + 不接事件」，视觉上仍是自动隐藏，布局却始终稳定。
+ */
+.rd-foot.hide { opacity: 0; pointer-events: none; border-color: transparent; }
 .rd-foot .bar {
   flex: 1 1 auto; height: 3px; border-radius: 2px;
   background: rgba(128,128,128,.22); overflow: hidden;
