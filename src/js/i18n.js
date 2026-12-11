@@ -1,4 +1,4 @@
-/* Folio i18n — 简体中文 / 繁體中文 / English / 한국어 / 日本語
+/* 竹卷 · Volumen i18n — 简体中文 / 繁體中文 / English / 한국어 / 日本語
    所有界面文案、设置项、状态标签（含后端/内核信息标签）统一走此表。 */
 (function () {
   'use strict';
@@ -1554,8 +1554,8 @@
       'menu.file': '파일', 'menu.edit': '편집', 'menu.view': '보기', 'menu.window': '윈도우',
       'menu.help': '도움말', 'menu.importBook': '도서 가져오기…', 'menu.importText': '텍스트 가져오기…',
       'menu.importAudio': '오디오 가져오기…', 'menu.importSource': '소스 가져오기…',
-      'menu.settings': '설정…', 'menu.about': 'Folio 정보', 'menu.quit': 'Folio 종료',
-      'menu.close': '창 닫기', 'menu.services': '서비스', 'menu.hide': 'Folio 가리기',
+      'menu.settings': '설정…', 'menu.about': '竹卷 · Volumen 정보', 'menu.quit': '竹卷 · Volumen 종료',
+      'menu.close': '창 닫기', 'menu.services': '서비스', 'menu.hide': '竹卷 · Volumen 가리기',
       'menu.hideOthers': '다른 항목 가리기', 'menu.unhide': '모두 보기', 'menu.undo': '실행 취소',
       'menu.redo': '다시 실행', 'menu.cut': '오려두기', 'menu.copy': '복사', 'menu.paste': '붙여넣기',
       'menu.selectAll': '모두 선택', 'menu.lib': '서재', 'menu.sources': '책 소스',
@@ -1947,8 +1947,8 @@
       'menu.file': 'ファイル', 'menu.edit': '編集', 'menu.view': '表示', 'menu.window': 'ウインドウ',
       'menu.help': 'ヘルプ', 'menu.importBook': '書籍を読み込む…', 'menu.importText': 'テキストを読み込む…',
       'menu.importAudio': '音声を読み込む…', 'menu.importSource': '書源を読み込む…',
-      'menu.settings': '設定…', 'menu.about': 'Folio について', 'menu.quit': 'Folio を終了',
-      'menu.close': 'ウインドウを閉じる', 'menu.services': 'サービス', 'menu.hide': 'Folio を隠す',
+      'menu.settings': '設定…', 'menu.about': '竹卷 · Volumen について', 'menu.quit': '竹卷 · Volumen を終了',
+      'menu.close': 'ウインドウを閉じる', 'menu.services': 'サービス', 'menu.hide': '竹卷 · Volumen を隠す',
       'menu.hideOthers': 'ほかを隠す', 'menu.unhide': 'すべて表示', 'menu.undo': '取り消す',
       'menu.redo': 'やり直す', 'menu.cut': '切り取り', 'menu.copy': 'コピー', 'menu.paste': 'ペースト',
       'menu.selectAll': 'すべて選択', 'menu.lib': '本棚', 'menu.sources': '書源',
