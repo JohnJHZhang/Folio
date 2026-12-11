@@ -623,6 +623,8 @@
     AB.init();
     PRIV.init();
     SRC.init();
+    /* v1.9.0：功能管理里的导出 / 书签 / 格式转换 */
+    if (window.TOOLS && TOOLS.init) TOOLS.init();
     if (window.REST) REST.init();
     ZL.init();
     IMP.init();

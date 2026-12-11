@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('folio', {
   bookChapter: (id, i) => invoke('book:chapter', id, i),
   bookChaptersText: (id) => invoke('book:chaptersText', id),
   deleteBookText: (id) => invoke('book:deleteText', id),
+  // v1.9.0：功能管理 → 格式转换（输出到源文件同目录）
+  convertBook: (filePath, target) => invoke('book:convert', filePath, target),
 
   // 素材
   importText: (p) => invoke('media:importText', p),

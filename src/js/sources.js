@@ -42,6 +42,12 @@
    * only 为 null 时全部收起；给 'zlib' / 'platform' 则只展开对应那块。
    */
   function syncHubPanes(only) {
+    /*
+     * v1.9.0：一级页的展开面板从 2 块扩到 5 块（多了导出 / 书签 / 格式转换）。
+     * 统一交给 TOOLS.showPanel 处理，这里只保留旧接口以兼容既有调用方，
+     * 避免两处各存一份展开状态、互相把对方的面板关掉。
+     */
+    if (window.TOOLS && TOOLS.showPanel) { TOOLS.showPanel(only); return; }
     const z = $('#srcPanelZlib');
     const p = $('#srcPanelImport');
     if (z) z.classList.toggle('on', only === 'zlib');
@@ -326,6 +332,8 @@
     $('#srcPanelPreview').classList.remove('on');
     $('#srcPanelUrl').classList.remove('on');
     $('#srcPanelPaste').classList.remove('on');
+    /* v1.9.0（#6）：导入成功后收起一级页的导入面板，回到功能管理首页 */
+    if (SRC.pane === 'hub' && added && window.TOOLS && TOOLS.showPanel) TOOLS.showPanel(null);
     if (added) UI.toast(t('src.imported', { n: added }));
     if (healed) UI.toast(t('src.healed', { n: healed }));
     if (dup) UI.toast(t('src.dup'));
@@ -340,13 +348,17 @@
         SRC.render();
       });
     }
-    /* 一级入口 → 二级并直接展开「从文件导入」，省掉一次多余点击 */
+    /*
+     * v1.9.0（#6）：「导入新书源」不再跳进二级页。
+     * 二级页现在只做已导入书源的管理，导入控件已整体迁到一级页的
+     * #srcPanelNew 面板，这里只负责就地展开，严格区分两者。
+     */
     const hubNew = $('#hubNew');
     if (hubNew) {
       hubNew.addEventListener('click', () => {
-        showPane('list');
-        SRC.render();
-        setTimeout(() => $('#impFile').click(), 80);
+        const p = $('#srcPanelNew');
+        const isOn = p && p.classList.contains('on');
+        syncHubPanes(isOn ? null : 'new');
       });
     }
     const paneBack = $('#srcPaneBack');
@@ -852,6 +864,8 @@
   SRC.onlinePool = onlinePool;
   /* 供冒烟测试与调试面板读取本轮进度 */
   SRC.__online = ONLINE;
+  /* v1.9.0：结果列表渲染在检索中 / 检索完两个分支里，供冒烟与调试统一触发 */
+  SRC._renderOnline = () => renderOnline();
 
   function onlineBox() { return $('#onlineSearch'); }
 
@@ -940,7 +954,9 @@
             ${r.lastChapter ? `<span>${esc(r.lastChapter.slice(0, 22))}</span>` : ''}</div>
           <div class="ri-n">${esc(r.sourceName)}${srcBadges(r)}</div>
         </div>
-        <button class="btn sm" data-osdl="${i}">${esc(t('src.download'))}</button>
+        <!-- v1.9.0：这里点下去抓取章节并入书架，按钮必须写「加入书架」，
+             写「下载」会让用户以为只是存到本地磁盘（#12） -->
+        <button class="btn sm" data-osdl="${i}">${esc(t('src.addShelf'))}</button>
       </div>`;
   }
 

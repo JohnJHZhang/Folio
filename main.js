@@ -13,6 +13,7 @@ const store = require('./lib/store');
 const epub = require('./lib/epub');
 const mobi = require('./lib/mobi');
 const textlib = require('./lib/text');
+const zipwrite = require('./lib/zipwrite');
 const engine = require('./lib/source-engine');
 const webdav = require('./lib/webdav');
 const smtp = require('./lib/smtp');
@@ -681,6 +682,128 @@ function registerIpc() {
     store.deleteBookText(bookId);
     store.deleteCover(bookId);
     return true;
+  });
+
+  /*
+   * v1.9.0：图书格式转换（功能管理 → 工具）。
+   * 输出落在源文件同目录，同名带 -<目标格式> 后缀，绝不覆盖原文件。
+   * 支持 EPUB / TXT / MOBI / AZW3 作为输入，EPUB / TXT 作为输出。
+   */
+  handle('book:convert', async (filePath, target) => {
+    if (!filePath) throw new Error('没有选择文件');
+    const ext = path.extname(filePath).toLowerCase();
+    const to = String(target || 'epub').toLowerCase();
+    if (!['epub', 'txt'].includes(to)) throw new Error('不支持的目标格式：' + to);
+
+    const buf = fs.readFileSync(filePath);
+    const base = path.basename(filePath, ext);
+
+    /* --- 读成 { title, author, chapters:[{title,text}] } --- */
+    let book;
+    if (ext === '.epub') {
+      const parsed = epub.parseEpub(buf);
+      book = { title: parsed.title || base, author: parsed.author || '', chapters: parsed.chapters || [] };
+    } else if (ext === '.mobi' || ext === '.azw3' || ext === '.azw') {
+      const parsed = mobi.parseMobi(buf);
+      book = { title: parsed.title || base, author: parsed.author || '', chapters: parsed.chapters || [] };
+    } else if (ext === '.txt') {
+      const txt = textlib.sniffDecode(buf);
+      book = { title: base, author: '', chapters: textlib.splitChapters(txt) };
+    } else {
+      throw new Error('不支持的源格式：' + ext);
+    }
+    if (!book.chapters || !book.chapters.length) throw new Error('没有解析到正文');
+
+    const outPath = path.join(path.dirname(filePath), `${base}-${to}.${to}`);
+
+    if (to === 'txt') {
+      const body = book.chapters
+        .map((c, i) => `${c.title || `第 ${i + 1} 章`}\n\n${c.text || ''}`)
+        .join('\n\n\n');
+      fs.writeFileSync(outPath, body, 'utf8');
+      return { path: outPath, chapters: book.chapters.length };
+    }
+
+    /* --- 生成最小可用的 EPUB 3 --- */
+    const esc1 = (s) => String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const uuid = 'urn:uuid:' + require('crypto').randomUUID();
+    const pages = book.chapters.map((c, i) => {
+      const paras = String(c.text || '')
+        .split(/\n{2,}/)
+        .map((p) => p.trim()).filter(Boolean)
+        .map((p) => '    <p>' + esc1(p).replace(/\n/g, '<br/>') + '</p>')
+        .join('\n');
+      return {
+        name: `OEBPS/ch${String(i + 1).padStart(4, '0')}.xhtml`,
+        data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh">
+<head><meta charset="utf-8"/><title>${esc1(c.title || '第 ' + (i + 1) + ' 章')}</title>
+<link rel="stylesheet" type="text/css" href="style.css"/></head>
+<body>
+  <h2>${esc1(c.title || '第 ' + (i + 1) + ' 章')}</h2>
+${paras || '    <p></p>'}
+</body></html>`, 'utf8'),
+      };
+    });
+
+    const navItems = book.chapters.map((c, i) =>
+      `      <li><a href="ch${String(i + 1).padStart(4, '0')}.xhtml">${esc1(c.title || '第 ' + (i + 1) + ' 章')}</a></li>`).join('\n');
+    const spine = book.chapters.map((_, i) => `    <itemref idref="c${i + 1}"/>`).join('\n');
+    const manifest = book.chapters.map((_, i) =>
+      `    <item id="c${i + 1}" href="ch${String(i + 1).padStart(4, '0')}.xhtml" media-type="application/xhtml+xml"/>`).join('\n');
+
+    const entries = [
+      // mimetype 必须是第一个条目且不压缩，否则阅读器会拒绝
+      { name: 'mimetype', data: Buffer.from('application/epub+zip'), store: true },
+      {
+        name: 'META-INF/container.xml',
+        data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`, 'utf8'),
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="zh">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">${uuid}</dc:identifier>
+    <dc:title>${esc1(book.title)}</dc:title>
+    <dc:language>zh</dc:language>
+    <dc:creator>${esc1(book.author || '佚名')}</dc:creator>
+    <meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="css" href="style.css" media-type="text/css"/>
+${manifest}
+  </manifest>
+  <spine>
+${spine}
+  </spine>
+</package>`, 'utf8'),
+      },
+      {
+        name: 'OEBPS/nav.xhtml',
+        data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="zh">
+<head><meta charset="utf-8"/><title>目录</title></head>
+<body><nav epub:type="toc" id="toc"><h1>目录</h1><ol>
+${navItems}
+</ol></nav></body></html>`, 'utf8'),
+      },
+      {
+        name: 'OEBPS/style.css',
+        data: Buffer.from('body{font-family:serif;line-height:1.8;margin:0;padding:1.2em}h2{font-size:1.15em;margin:1em 0 .8em}p{text-indent:2em;margin:.55em 0}', 'utf8'),
+      },
+      ...pages,
+    ];
+
+    fs.writeFileSync(outPath, zipwrite.createZip(entries));
+    return { path: outPath, chapters: book.chapters.length };
   });
 
   /* --- 书源 --- */

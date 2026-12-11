@@ -268,42 +268,86 @@
 
         <!-- 书源视图：一级目录（导入 / 已导入 / Z-Library / 平台导入） -->
         <div class="view" id="view-sources">
-          <!-- ---- 一级：书源首页 ---- -->
+          <!-- ---- 一级：功能管理首页 ---- -->
           <div id="srcHub">
-            <!-- 顶栏已有「书源管理」标题，这里只留一句说明，避免标题重复 -->
-            <p class="hub-lead" data-i18n="src.desc">从网址、本地 JSON 文件或直接粘贴导入书源规则，可按需勾选保留或删除。</p>
+            <!-- 顶栏已有「功能管理」标题，这里只留一句说明，避免标题重复 -->
+            <p class="hub-lead" data-i18n="src.desc">书源、导出与格式转换集中在这里。导入书源请进入「已导入书源」，本页只做管理。</p>
 
-            <!-- 入口卡片 -->
-            <div class="hub-grid">
-              <div class="hub-card" id="hubImported">
-                <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H9v16H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 4h4v16H9z"/><path d="M13.6 4.6l3.3-.9a1.5 1.5 0 0 1 1.8 1.1l2.9 11.7a1.5 1.5 0 0 1-1.1 1.8l-3.3.9"/></svg></div>
-                <div class="hc-main">
-                  <div class="hc-t" data-i18n="src.hub.imported">已导入书源</div>
-                  <div class="hc-d" data-i18n="src.hub.importedDesc">管理、筛选、登录验证与在线搜索</div>
+            <!--
+              v1.9.0：一级页按功能分类分区。
+              原来所有卡片平铺在一起，「导入」和「管理」混在一块，
+              用户分不清「已导入书源」和「导入新书源」的边界。
+              现在分三组：书源 / 导出 / 工具。
+            -->
+            <div class="hub-group">
+              <div class="hub-gt" data-i18n="src.group.sources">书源</div>
+              <div class="hub-grid">
+                <div class="hub-card" id="hubImported">
+                  <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H9v16H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 4h4v16H9z"/><path d="M13.6 4.6l3.3-.9a1.5 1.5 0 0 1 1.8 1.1l2.9 11.7a1.5 1.5 0 0 1-1.1 1.8l-3.3.9"/></svg></div>
+                  <div class="hc-main">
+                    <div class="hc-t" data-i18n="src.hub.imported">已导入书源</div>
+                    <div class="hc-d" data-i18n="src.hub.importedDesc">管理、筛选、登录验证与在线搜索</div>
+                  </div>
+                  <div class="hc-side"><span class="chip" id="hubSrcCount">0</span></div>
                 </div>
-                <div class="hc-side"><span class="chip" id="hubSrcCount">0</span></div>
-              </div>
-              <div class="hub-card" id="hubNew">
-                <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></div>
-                <div class="hc-main">
-                  <div class="hc-t" data-i18n="src.hub.new">导入新书源</div>
-                  <div class="hc-d" data-i18n="src.hub.newDesc">网址、本地 JSON 文件，或直接粘贴规则</div>
+                <div class="hub-card" id="hubNew">
+                  <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></div>
+                  <div class="hc-main">
+                    <div class="hc-t" data-i18n="src.hub.new">导入新书源</div>
+                    <div class="hc-d" data-i18n="src.hub.newDesc">网址、本地 JSON 文件，或直接粘贴规则</div>
+                  </div>
+                </div>
+                <!-- v1.8.0：Z-Library 与「其他平台导入」从设置挪到书源一级菜单 -->
+                <div class="hub-card" id="hubZlib">
+                  <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H9v16H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 4h4v16H9z"/><path d="M13.6 4.6l3.3-.9a1.5 1.5 0 0 1 1.8 1.1l2.9 11.7a1.5 1.5 0 0 1-1.1 1.8l-3.3.9"/></svg></div>
+                  <div class="hc-main">
+                    <div class="hc-t" data-i18n="zlib.title">Z-Library 账号</div>
+                    <div class="hc-d" data-i18n="src.hub.zlibDesc">检测镜像域名，登录后检索并下载</div>
+                  </div>
+                  <div class="hc-side"><span class="chip" id="hubZlibState"></span></div>
+                </div>
+                <div class="hub-card" id="hubPlatform">
+                  <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.6" width="10" height="18.8" rx="2.2"/><path d="M10.6 5.4h2.8"/><circle cx="12" cy="18" r="0.9"/></svg></div>
+                  <div class="hc-main">
+                    <div class="hc-t" data-i18n="import.title">其他平台导入</div>
+                    <div class="hc-d" data-i18n="src.hub.platformDesc">微信读书、喜马拉雅等平台扫码同步</div>
+                  </div>
                 </div>
               </div>
-              <!-- v1.8.0：Z-Library 与「其他平台导入」从设置挪到书源一级菜单 -->
-              <div class="hub-card" id="hubZlib">
-                <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H9v16H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M9 4h4v16H9z"/><path d="M13.6 4.6l3.3-.9a1.5 1.5 0 0 1 1.8 1.1l2.9 11.7a1.5 1.5 0 0 1-1.1 1.8l-3.3.9"/></svg></div>
-                <div class="hc-main">
-                  <div class="hc-t" data-i18n="zlib.title">Z-Library 账号</div>
-                  <div class="hc-d" data-i18n="src.hub.zlibDesc">检测镜像域名，登录后检索并下载</div>
+            </div>
+
+            <!-- v1.9.0：导出书源与书签 -->
+            <div class="hub-group">
+              <div class="hub-gt" data-i18n="src.group.export">导出</div>
+              <div class="hub-grid">
+                <div class="hub-card" id="hubExportSources">
+                  <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M8 8l4-4 4 4"/><path d="M4.5 15v3.5A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5V15"/></svg></div>
+                  <div class="hc-main">
+                    <div class="hc-t" data-i18n="src.export.sources">导出书源</div>
+                    <div class="hc-d" data-i18n="src.export.sourcesDesc">把已导入书源导出为 JSON 备份</div>
+                  </div>
                 </div>
-                <div class="hc-side"><span class="chip" id="hubZlibState"></span></div>
+                <div class="hub-card" id="hubBookmarks">
+                  <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5h11a1 1 0 0 1 1 1v14l-6.5-4.2-6.5 4.2v-14a1 1 0 0 1 1-1z"/></svg></div>
+                  <div class="hc-main">
+                    <div class="hc-t" data-i18n="src.bookmark.title">书签</div>
+                    <div class="hc-d" data-i18n="src.bookmark.desc">查看与导出全部书签</div>
+                  </div>
+                  <div class="hc-side"><span class="chip" id="hubBookmarkCount">0</span></div>
+                </div>
               </div>
-              <div class="hub-card" id="hubPlatform">
-                <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.6" width="10" height="18.8" rx="2.2"/><path d="M10.6 5.4h2.8"/><circle cx="12" cy="18" r="0.9"/></svg></div>
-                <div class="hc-main">
-                  <div class="hc-t" data-i18n="import.title">其他平台导入</div>
-                  <div class="hc-d" data-i18n="src.hub.platformDesc">微信读书、喜马拉雅等平台扫码同步</div>
+            </div>
+
+            <!-- v1.9.0：工具（格式转换） -->
+            <div class="hub-group">
+              <div class="hub-gt" data-i18n="src.group.tools">工具</div>
+              <div class="hub-grid">
+                <div class="hub-card" id="hubConvert">
+                  <div class="hc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h13"/><path d="M13.5 5l3.5 3.5-3.5 3.5"/><path d="M20 15.5H7"/><path d="M10.5 12L7 15.5l3.5 3.5"/></svg></div>
+                  <div class="hc-main">
+                    <div class="hc-t" data-i18n="src.convert.title">图书格式转换</div>
+                    <div class="hc-d" data-i18n="src.convert.desc">MOBI / AZW3 → EPUB，TXT、EPUB 互转</div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -392,20 +436,80 @@
                 <div class="plat-shelf" id="platShelfBox"></div>
   
               </div>
-            </div>
-          </div>
 
-          <!-- ---- 二级：已导入书源（独立目录页） ---- -->
-          <div id="srcPaneList" class="src-pane">
-            <div class="pane-head">
-              <button class="icon-btn" id="srcPaneBack" title="返回">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
-              </button>
-              <div>
-                <h2 data-i18n="src.list">已导入书源</h2>
-                <p id="srcPaneCount"></p>
+              <!-- ============ v1.9.0 导出书源 ============ -->
+              <div class="src-panel" id="srcPanelExport">
+                <div class="section-head" style="margin:0 0 10px">
+                  <div>
+                    <h2 style="font-size:13.5px" data-i18n="src.export.sources">导出书源</h2>
+                    <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="src.export.sourcesDesc">把已导入书源导出为 JSON 备份</p>
+                  </div>
+                  <button class="btn ghost sm" id="expSrcBack" data-i18n="src.back">返回</button>
+                </div>
+                <div class="exp-row">
+                  <label class="exp-opt"><input type="checkbox" id="expSrcAll" checked><span data-i18n="src.export.all">全部书源</span></label>
+                  <span class="chip" id="expSrcCount">0</span>
+                  <div class="tb-spacer"></div>
+                  <button class="btn primary sm" id="expSrcGo" data-i18n="src.export.do">导出为 JSON</button>
+                </div>
+                <div class="exp-list" id="expSrcList"></div>
               </div>
-            </div>
+
+              <!-- ============ v1.9.0 书签 ============ -->
+              <div class="src-panel" id="srcPanelBookmark">
+                <div class="section-head" style="margin:0 0 10px">
+                  <div>
+                    <h2 style="font-size:13.5px" data-i18n="src.bookmark.title">书签</h2>
+                    <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="src.bookmark.desc">查看与导出全部书签</p>
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center">
+                    <button class="btn ghost sm" id="bmExport" data-i18n="src.bookmark.export">导出书签</button>
+                    <button class="btn ghost sm" id="bmClear" data-i18n="src.bookmark.clear">清空</button>
+                    <button class="btn ghost sm" id="bmBack" data-i18n="src.back">返回</button>
+                  </div>
+                </div>
+                <div class="exp-list" id="bmList"></div>
+              </div>
+
+              <!-- ============ v1.9.0 格式转换 ============ -->
+              <div class="src-panel" id="srcPanelConvert">
+                <div class="section-head" style="margin:0 0 10px">
+                  <div>
+                    <h2 style="font-size:13.5px" data-i18n="src.convert.title">图书格式转换</h2>
+                    <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="src.convert.desc">MOBI / AZW3 → EPUB，TXT、EPUB 互转</p>
+                  </div>
+                  <button class="btn ghost sm" id="cvBack" data-i18n="src.back">返回</button>
+                </div>
+
+                <div class="cv-drop" id="cvDrop">
+                  <div class="cv-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 3.5H7a1.5 1.5 0 0 0-1.5 1.5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5z"/><path d="M13.5 3.5v5h5"/></svg></div>
+                  <div class="cv-t" data-i18n="src.convert.pick">选择一个或多个文件</div>
+                  <div class="cv-d" data-i18n="src.convert.pickDesc">支持 .mobi / .azw3 / .epub / .txt，转换结果保存在原文件同目录</div>
+                  <button class="btn primary sm" id="cvPick" style="margin-top:12px" data-i18n="src.convert.pickBtn">选择文件</button>
+                </div>
+
+                <div class="cv-row">
+                  <span class="n" data-i18n="src.convert.target">输出格式</span>
+                  <select class="select" id="cvTarget">
+                    <option value="epub">EPUB</option>
+                    <option value="txt">TXT</option>
+                  </select>
+                  <div class="tb-spacer"></div>
+                  <button class="btn primary sm" id="cvGo" disabled data-i18n="src.convert.do">开始转换</button>
+                </div>
+
+                <div class="exp-list" id="cvList"></div>
+              </div>
+
+              <!-- ============ v1.9.0 导入新书源（自二级页迁入，见 #6） ============ -->
+              <div class="src-panel" id="srcPanelNew">
+                <div class="section-head" style="margin:0 0 10px">
+                  <div>
+                    <h2 style="font-size:13.5px" data-i18n="src.hub.new">导入新书源</h2>
+                    <p style="font-size:11.5px;color:var(--text-3);margin-top:2px" data-i18n="src.hub.newDesc">网址、本地 JSON 文件，或直接粘贴规则</p>
+                  </div>
+                  <button class="btn ghost sm" id="newSrcBack" data-i18n="src.back">返回</button>
+                </div>
                   <div class="src-import">
                     <div class="imp-card" id="impUrl">
                       <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8M12 3.6a14 14 0 0 1 0 16.8M12 3.6a14 14 0 0 0 0 16.8"/></svg></div>
@@ -450,6 +554,28 @@
                     <div class="src-preview-list" id="srcPreviewList"></div>
                   </div>
   
+              </div>
+            </div>
+          </div>
+
+          <!-- ---- 二级：已导入书源（独立目录页） ---- -->
+          <div id="srcPaneList" class="src-pane">
+            <div class="pane-head">
+              <button class="icon-btn" id="srcPaneBack" title="返回">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+              </button>
+              <div>
+                <h2 data-i18n="src.list">已导入书源</h2>
+                <p id="srcPaneCount"></p>
+              </div>
+            </div>
+            <!--
+              v1.9.0（#6）：本页只做「已导入书源」的管理。
+              原先这里还挂着「从网址 / 从文件 / 粘贴规则」三张导入卡，
+              导入与管理混在同一页，用户分不清两者边界。
+              导入控件已整体迁到一级页的「导入新书源」面板（#srcPanelNew）。
+            -->
+            <p class="pane-tip" data-i18n="src.listOnlyManage">本页只管理已导入的书源。导入新书源请返回上一级，进入「导入新书源」。</p>
                   <div class="src-toolbar">
                     <div class="tb-spacer"></div>
                     <button class="btn ghost sm hide" id="srcDelSelected" data-i18n="src.deleteSelected">删除所选</button>
@@ -1209,6 +1335,7 @@
 <script src="js/audiobook.js"></script>
 <script src="js/privacy.js"></script>
 <script src="js/sources.js"></script>
+<script src="js/tools.js"></script>
 <script src="js/zlib.js"></script>
 <script src="js/importer.js"></script>
 <script src="js/settings.js"></script>
