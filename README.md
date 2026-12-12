@@ -562,6 +562,13 @@ ZIP 写入器同样是自研（local header + 中央目录 + EOCD，CRC32 查表
 
 **开发态版本号修正。** 未打包运行时 `app.getVersion()` 返回的是 Electron 自身版本（33.4.11），界面会显示「v33.4.11」。新增 `appVersion()` 优先读 `package.json`，打包后回退到 `app.getVersion()`。
 
+**GitHub Release 资产名必须用 ASCII。** v1.10.0 上传 `竹卷-1.10.0.dmg` 时，GitHub 把中文字符吞掉，资产变成 `-1.10.0.dmg`。本地构建产物保持中文命名（满足「安装包名称用中文」的要求），但上传到 Release 时要改用 ASCII 名，例如 `Volumen-<version>.dmg`。已上传的资产可直接用 API 改名，不必重新上传：
+
+```sh
+gh api repos/<owner>/<repo>/releases/tags/v<version> --jq '.assets[]|"\(.id) \(.name)"'
+gh api -X PATCH repos/<owner>/<repo>/releases/assets/<id> -f name="Volumen-<version>.dmg"
+```
+
 ### 35. v1.9.0 变更速览
 
 | # | 类型 | 项目 | 详情 |
