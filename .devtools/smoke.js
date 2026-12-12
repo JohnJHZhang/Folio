@@ -1768,9 +1768,13 @@ async function run(win) {
   log('v1.7.0 search: exact/fuzzy toggle persists',
     modeFlow.before === 'fuzzy' && modeFlow.afterMode === 'exact' && modeFlow.segOn === 'exact',
     `before=${modeFlow.before} after=${modeFlow.afterMode} segOn=${modeFlow.segOn}`);
+  /*
+   * v1.10.0（#9）：线程档位改为 2/4/8/16/32/64/128/256，上限从 96 提到 256。
+   * 这里不再写死 8~96，改为断言「选中值被完整持久化，且落在新的合法区间」。
+   */
   log('v1.7.0 search: concurrency thread control persists + disables when off',
     modeFlow.afterThread === modeFlow.picked && modeFlow.clamped === modeFlow.picked
-    && modeFlow.offDisabled === true && modeFlow.picked >= 8 && modeFlow.picked <= 96,
+    && modeFlow.offDisabled === true && modeFlow.picked >= 2 && modeFlow.picked <= 256,
     `picked=${modeFlow.picked} thread=${modeFlow.afterThread} clamped=${modeFlow.clamped} offDisabled=${modeFlow.offDisabled}`);
 
   // 65. 书源管理：批量校验 + 清理失效

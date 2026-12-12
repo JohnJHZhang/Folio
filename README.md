@@ -8,7 +8,7 @@
 
 整个应用**不依赖任何第三方运行时库**——EPUB 解析、ZIP 解包与打包、PDF 图像流提取、HTML 选择器引擎、编码嗅探、章节切分、MOBI 解析与格式转换、SMTP 客户端、WebDAV 客户端全部自研，安装包即开即用。它还内嵌了 6 款开源或免费商用字体，不依赖用户系统里装了什么字。
 
-- **当前版本**：1.9.0
+- **当前版本**：1.10.0
 - **支持平台**：macOS 11.0+（Apple Silicon / Intel）、Windows 10+（64 位）
 - **界面语言**：简体中文 · 繁體中文 · English · 한국어 · 日本語
 - **设计基调**：首页为 IT 遥测看板风格，内容页保持 Apple 简约风格
@@ -554,11 +554,11 @@ ZIP 写入器同样是自研（local header + 中央目录 + EOCD，CRC32 查表
 
 ### 34. 更名与数据迁移（v1.9.0）
 
-- `package.json`：`name` → `volumen`、`productName` → `Volumen`、`appId` → `com.johnjhzhang.volumen`
+- `package.json`：`name` → `volumen`、`productName` → `竹卷`（v1.10.0 起）、`appId` → `com.johnjhzhang.volumen`
 - 窗口标题、macOS 菜单、关于面板、`document.title` 全部跟随 `app.name` 词条，不再硬编码
-- 安装包产物名：`Volumen-<version>.dmg` / `Volumen-<version>-portable.exe`
+- 安装包产物名：`竹卷-<version>.dmg` / `竹卷-<version>-portable.exe`（v1.10.0 起改为中文，此前为 `Volumen-<version>`）
 
-**`userData` 目录自动迁移。** `app.getName()` 变化会让 `app.getPath('userData')` 从 `…/Folio` 变成 `…/Volumen`——老用户的书库会看起来全部消失。启动时做一次性处理：若新目录不存在而旧目录存在，直接沿用旧目录；若两者都在，把旧目录里缺的 `library` 补进新目录。实测 3 本书 / 2 个分组 / 2 个书源原样接续。
+**`userData` 目录自动迁移。** `app.getName()` 变化会让 `app.getPath('userData')` 从 `…/Folio` 变到 `…/Volumen`、再变到 `…/竹卷`——老用户的书库会看起来全部消失。启动时按 **`竹卷` → `Volumen` → `Folio`** 顺序认领第一个含有效 `library/index.json` 的目录并 `app.setPath` 指过去，原地续用、不复制、不双份占盘；都没有时才把旧目录的 `library` 补进新目录。实测 3 本书 / 2 个分组 / 2 个书源原样接续。
 
 **开发态版本号修正。** 未打包运行时 `app.getVersion()` 返回的是 Electron 自身版本（33.4.11），界面会显示「v33.4.11」。新增 `appVersion()` 优先读 `package.json`，打包后回退到 `app.getVersion()`。
 

@@ -89,6 +89,9 @@ contextBridge.exposeInMainWorld('folio', {
   // v1.4.0：下载与缓存管理
   cacheStats: () => invoke('cache:stats'),
   clearCache: (kinds) => invoke('cache:clear', kinds),
+  // v1.10.0（#1）：扫描 / 回收无主文件（索引已不引用，但还占磁盘）
+  scanOrphans: () => invoke('cache:orphans'),
+  purgeOrphans: () => invoke('cache:purgeOrphans'),
   saveToDir: (payload) => invoke('net:saveToDir', payload),
 
   // v1.4.0：备份管理

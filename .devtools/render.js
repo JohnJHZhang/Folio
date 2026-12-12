@@ -1,7 +1,7 @@
 /* 独立渲染截图：走真实 main.js 的 IPC，便于逐页视觉审查 */
 const path = require('path');
 const fs = require('fs');
-const ROOT = "/Users/JohnJHZhang/Downloads/AI Output/WorkBuddy/自研软件设计/Folio";
+const ROOT = "/Users/JohnJHZhang/Downloads/AI Output/WorkBuddy/自研软件设计/Volumen";
 const SHOTS = path.join(ROOT, '.devtools/shots');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const SEED = fs.readFileSync(path.join(ROOT, '.devtools/seed.js'), 'utf8');
@@ -92,7 +92,17 @@ async function run(win) {
   const shot = async (name, setup, wait = 400) => {
     // 清掉上一步遗留的提示条，避免上一张图的 toast 串到这一张里
     await js(`(() => { const t=document.getElementById('toasts'); if(t) t.innerHTML=''; })()`);
-    if (setup) await js(setup);
+    if (setup) {
+      /*
+       * v1.10.0：单张图失败不要中断整轮截图。
+       * 之前一处 setup 抛错会让后面的图全部缺失，排查时看不出是第几张坏的。
+       */
+      try {
+        await js(setup);
+      } catch (e) {
+        console.log(`SHOT STEP FAIL ${name}: ${e && e.message}`);
+      }
+    }
     await sleep(wait);
     win.webContents.invalidate();
     await sleep(260);
@@ -100,9 +110,9 @@ async function run(win) {
   };
 
   console.log('pre-r01 cnt:', await js(`JSON.stringify({fav:window.S.books().filter(b=>b.favorite).length,
-    cnt:document.getElementById('cntFav').textContent, badges:document.querySelectorAll('.badge-fav').length})`));
+    cnt:(document.getElementById('cntFav')||{}).textContent||'', badges:document.querySelectorAll('.badge-fav').length})`));
   await shot('r01-light-grid', `(() => { window.App.goto('library'); window.LIB.render(); window.LIB.select('b2'); })()`);
-  console.log('post-r01 cnt:', await js(`JSON.stringify({cnt:document.getElementById('cntFav').textContent,
+  console.log('post-r01 cnt:', await js(`JSON.stringify({cnt:(document.getElementById('cntFav')||{}).textContent||'',
     badges:document.querySelectorAll('.badge-fav').length, dark:document.documentElement.dataset.theme})`));
   await shot('r02-light-list', `(() => { window.S.state.settings.viewMode='list'; window.LIB.render(); })()`);
   await shot('r03-light-compact', `(() => { window.S.state.settings.viewMode='compact'; window.LIB.render(); })()`);

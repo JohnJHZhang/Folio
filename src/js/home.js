@@ -240,7 +240,23 @@
 
     // 存储细分与清缓存入口
     const clearBtn = $('#hmStoreClear');
-    if (clearBtn) clearBtn.addEventListener('click', () => { if (window.App) App.goto('settings'); });
+    if (clearBtn) {
+      clearBtn.addEventListener('click', () => {
+        /*
+         * v1.10.0（#7）：原来只 App.goto('settings')，落在设置的第一类「通用」上，
+         * 用户以为按钮没生效。这里要直接切到「存储与缓存」分类。
+         * 设置页可能还没渲染过，所以等一帧再切分类。
+         */
+        if (!window.App) return;
+        App.goto('settings');
+        setTimeout(() => {
+          if (window.SETTINGS && SETTINGS.showSetCat) {
+            SETTINGS.showSetCat('storage');
+            SETTINGS.render();
+          }
+        }, 60);
+      });
+    }
     HOME.renderStorageParts();
     HOME.refresh();
   };

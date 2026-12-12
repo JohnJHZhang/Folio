@@ -29,6 +29,16 @@
     $$('#setBody .set-group').forEach((g) => {
       g.classList.toggle('hide', !groups.includes(g.dataset.set));
     });
+    /*
+     * v1.10.0（#3）：一类下只有一个分组时，左侧分类名和右侧分组标题完全一样，
+     * 屏幕上一左一右重复两遍同一个词。这类分组把自身 h3 藏起来，
+     * 名字交给左侧导航承担；一个分类含多个分组时（外观与阅读、存储与缓存、
+     * 备份与同步）各分组标题仍有区分作用，保留。
+     */
+    $$('#setBody .set-group').forEach((g) => {
+      const solo = groups.length === 1 && groups[0] === g.dataset.set;
+      g.classList.toggle('solo', solo);
+    });
     const body = $('#setBody');
     if (body) body.scrollTop = 0;
     const host = $('#view-settings');
@@ -430,6 +440,45 @@
       size: U.fmtBytes((r.data.total && r.data.total.total) || 0),
       files: (r.data.total && r.data.total.files) || 0,
     });
+
+    /*
+     * v1.10.0（#1）：孤儿文件提示。
+     * 「清理缓存」以前清完占用不变，是因为还有一批索引已经不引用的文件
+     * 留在 books / covers / audio / text / comics 里，谁都不认领、也没人删。
+     * 这里把它们单独列出来，并给一个明确的回收入口。
+     */
+    const orph = r.data.orphans || { bytes: 0, files: 0 };
+    const orphBox = $('#cacheOrphan');
+    if (orphBox) {
+      const has = (orph.bytes || 0) > 0 || (orph.files || 0) > 0;
+      orphBox.classList.toggle('hide', !has);
+      if (has) {
+        orphBox.innerHTML = `
+          <span class="co-ic">${ICON.trash || ''}</span>
+          <span class="co-t">${esc(t('set.orphanFound', {
+            size: U.fmtBytes(orph.bytes || 0), n: orph.files || 0,
+          }))}</span>
+          <div class="tb-spacer"></div>
+          <button class="btn ghost sm" id="cacheOrphanGo">${esc(t('set.orphanClear'))}</button>`;
+        const go = $('#cacheOrphanGo');
+        if (go) {
+          go.addEventListener('click', async () => {
+            const ok = await UI.confirm(t('set.orphanConfirm', {
+              size: U.fmtBytes(orph.bytes || 0), n: orph.files || 0,
+            }), { ok: t('set.orphanClear') });
+            if (!ok) return;
+            const pr = await window.folio.purgeOrphans();
+            if (pr.ok) {
+              UI.toast(t('set.orphanDone', { size: U.fmtBytes(pr.data.bytes || 0) }));
+              refreshCache(); refreshStorage();
+            } else UI.toast(t('msg.err', { msg: pr.error }), 'err');
+          });
+        }
+      } else {
+        orphBox.innerHTML = '';
+      }
+    }
+
     $$('#cacheGrid [data-clearable]').forEach((n) => {
       n.addEventListener('click', async () => {
         const kind = n.dataset.kind;
@@ -751,7 +800,11 @@
     $('#btnRevealRoot').addEventListener('click', () => window.folio.openPath(S.state.sys.dataRoot || ''));
     $('#btnClearTmp').addEventListener('click', async () => {
       const r = await window.folio.clearTmp();
-      if (r.ok) { UI.toast(t('msg.saved')); refreshStorage(); }
+      if (r.ok) {
+        /* v1.10.0（#1）：清完要连缓存分区一起刷新，否则卡片数字停在旧值 */
+        UI.toast(t('set.cacheCleared', { size: U.fmtBytes(0) }));
+        refreshCache(); refreshStorage();
+      }
     });
     $('#btnBackup').addEventListener('click', async () => {
       const target = await window.folio.saveFile({
@@ -806,11 +859,18 @@
     $('#cacheClearAll').addEventListener('click', async () => {
       const ok = await UI.confirm(t('set.cacheClearAllConfirm'));
       if (!ok) return;
+      /*
+       * v1.10.0（#1）：清理全部缓存时连孤儿文件一起回收。
+       * 用户点「清理全部缓存」的预期是「把能清的都清掉、占用降下来」，
+       * 如果只清 tmp/comics/avatars，books 里那堆没人认领的正文和封面
+       * 还留着，占用几乎不变，用户会认为这个按钮没生效。
+       */
       const r = await window.folio.clearCache(['tmp', 'comics', 'avatars']);
-      if (r.ok) {
-        UI.toast(t('set.cacheCleared', { size: U.fmtBytes(r.data.bytes || 0) }));
-        refreshCache(); refreshStorage();
-      } else UI.toast(t('msg.err', { msg: r.error }), 'err');
+      let freed = (r.ok && r.data && r.data.bytes) || 0;
+      const po = await window.folio.purgeOrphans();
+      if (po.ok) freed += (po.data && po.data.bytes) || 0;
+      UI.toast(t('set.cacheCleared', { size: U.fmtBytes(freed) }));
+      refreshCache(); refreshStorage();
     });
 
     /* ---------- v1.4.0 备份 ---------- */

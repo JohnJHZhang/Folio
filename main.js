@@ -985,15 +985,30 @@ ${navItems}
   handle('cache:stats', () => {
     const total = store.diskUsage();
     const parts = store.breakdown();
+    /*
+     * v1.10.0（#1）：把「孤儿文件」也统计进来。
+     * 这些文件已经不被任何书引用，但还占着磁盘——用户在界面上看到
+     * 「清了缓存占用没变」主要就是它们。单独算一份，界面上可以
+     * 明确提示「还有 N MB 无主文件可回收」。
+     */
+    let orphans = { bytes: 0, files: 0 };
+    try {
+      const o = store.scanOrphans();
+      orphans = { bytes: o.bytes, files: o.files };
+    } catch (_) {}
     return {
       total,
       parts,
+      orphans,
       downloads: app.getPath('downloads'),
       tmp: store.p('tmp'),
       root: store.root(),
     };
   });
   handle('cache:clear', (kinds) => store.clearCache(kinds));
+  /* v1.10.0（#1）：回收没有被索引引用的孤儿文件 */
+  handle('cache:orphans', () => store.scanOrphans());
+  handle('cache:purgeOrphans', () => store.purgeOrphans());
 
   /* ================= v1.4.0 备份管理 ================= */
   handle('backup:list', () => store.listBackups());
@@ -1225,28 +1240,40 @@ buildMenu(null);
 /* ---------------- 生命周期 ---------------- */
 
 /*
- * v1.9.0（#15）：软件更名为「竹卷 · Volumen」。
- * productName 变了，app.getPath('userData') 会跟着从 …/Folio 变成 …/Volumen，
- * 老用户的书库就会整片「消失」。这里在取 userData 之前先把旧目录接过来：
- * 新目录不存在而旧目录存在时，直接把旧目录当作 userData，
- * 老资料库原地继续用，不做复制、不占双份磁盘。
+ * v1.9.0（#15）/ v1.10.0（#15 续）：软件名一路改过三次 —— Folio → Volumen → 竹卷。
+ * productName 一动，app.getPath('userData') 就跟着换目录，老用户的书库会整片「消失」。
+ * 这里在取 userData 之前先做一次「接力」，按新到旧的顺序认领第一个有效书库：
+ * 新目录已有 library 就什么都不做；否则从 Volumen、Folio 里挑第一个有 library 的，
+ * 直接把 userData 指过去 —— 原地继续用，不复制、不占双份磁盘（Folio 目录有 446MB，
+ * 复制一份代价太大）。
  */
 (function adoptLegacyUserData() {
   try {
-    const parent = path.dirname(app.getPath('userData'));
-    const next = path.join(parent, 'Volumen');
-    const legacy = path.join(parent, 'Folio');
     const has = (d) => { try { return fs.existsSync(d); } catch (_) { return false; } };
-    if (!has(next) && has(legacy)) {
-      app.setPath('userData', legacy);
-      return;
+    const hasLib = (d) => has(path.join(d, 'library', 'index.json'));
+    const parent = path.dirname(app.getPath('userData'));
+    const cur = app.getPath('userData');
+
+    /* 当前目录已经是有效书库，直接用 */
+    if (hasLib(cur)) return;
+
+    /* v1.10.0：Volumen 在前、Folio 在后，越新的越优先 */
+    for (const name of ['Volumen', 'Folio']) {
+      const legacy = path.join(parent, name);
+      if (legacy === cur) continue;
+      if (hasLib(legacy)) {
+        app.setPath('userData', legacy);
+        return;
+      }
     }
-    /* 两个目录都在：沿用新目录，但把旧的 library 里缺的内容补进来 */
-    if (has(next) && has(legacy)) {
-      const nextLib = path.join(next, 'library');
-      const oldLib = path.join(legacy, 'library');
-      if (!has(nextLib) && has(oldLib)) {
+
+    /* 兜底：旧目录有 library 但没有 index.json（半截数据），只补 library 内容 */
+    for (const name of ['Volumen', 'Folio']) {
+      const oldLib = path.join(parent, name, 'library');
+      const nextLib = path.join(cur, 'library');
+      if (oldLib !== nextLib && has(oldLib) && !has(nextLib)) {
         fs.cpSync(oldLib, nextLib, { recursive: true });
+        return;
       }
     }
   } catch (_) { /* 迁移失败不阻塞启动，最坏情况是回到空库 */ }

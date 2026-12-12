@@ -16,8 +16,18 @@
     SRC.pane = which === 'list' ? 'list' : 'hub';
     const hub = $('#srcHub');
     const pane = $('#srcPaneList');
+    const subPane = $('#srcPaneSub');
     if (hub) hub.classList.toggle('hide', SRC.pane !== 'hub');
     if (pane) pane.classList.toggle('on', SRC.pane === 'list');
+    /*
+     * v1.10.0（#2）：功能管理各模块有了自己的二级页 #srcPaneSub，
+     * 与「已导入书源」的二级页平级。切到其中任一页时，
+     * 另一页必须收起，否则会出现两块内容叠在一起。
+     */
+    if (subPane && SRC.pane !== 'sub') {
+      subPane.classList.remove('on');
+      if (window.TOOLS) TOOLS.sub = null;
+    }
     const title = $('#viewTitle');
     if (title) title.textContent = t(SRC.pane === 'hub' ? 'src.title' : 'src.list');
     const meta = $('#viewMeta');
@@ -46,8 +56,13 @@
      * v1.9.0：一级页的展开面板从 2 块扩到 5 块（多了导出 / 书签 / 格式转换）。
      * 统一交给 TOOLS.showPanel 处理，这里只保留旧接口以兼容既有调用方，
      * 避免两处各存一份展开状态、互相把对方的面板关掉。
+     *
+     * v1.10.0（#2）：showPanel 现在负责「一级页 / 二级页」的整体切换，
+     * 所以只有在真正停在一级页时才转交给它——否则从二级页返回一级
+     * 或进入二级页时，会被它把 #srcHub 重新显示出来。
      */
-    if (window.TOOLS && TOOLS.showPanel) { TOOLS.showPanel(only); return; }
+    if (SRC.pane === 'hub' && window.TOOLS && TOOLS.showPanel) { TOOLS.showPanel(only || null); return; }
+    if (SRC.pane !== 'hub') return;
     const z = $('#srcPanelZlib');
     const p = $('#srcPanelImport');
     if (z) z.classList.toggle('on', only === 'zlib');
@@ -83,8 +98,11 @@
      * 用户实际有 519 个启用书源，12 并发下整轮只能覆盖 30%，
      * 「支持全部书源」就成了空话。实测 80~96 并发下整轮十余秒可扫完全部。
      * 提高并发不会给单一站点加压——每个请求打的是不同域名。
+     *
+     * v1.10.0（#9）：上限 96 → 256。界面档位已扩到 2/4/8/16/32/64/128/256，
+     * 如果这里还卡 96，用户选 128 或 256 会被静默截回 96，等于档位白加。
      */
-    c.concurrency = Number.isFinite(n) ? Math.max(1, Math.min(96, Math.round(n))) : 96;
+    c.concurrency = Number.isFinite(n) ? Math.max(1, Math.min(256, Math.round(n))) : 96;
     /*
      * v1.8.1：单源超时与整轮预算。
      * 之前单源 20s，500 多个源里几十个卡死的就能把一轮拖到十几分钟，
@@ -349,35 +367,32 @@
       });
     }
     /*
-     * v1.9.0（#6）：「导入新书源」不再跳进二级页。
-     * 二级页现在只做已导入书源的管理，导入控件已整体迁到一级页的
-     * #srcPanelNew 面板，这里只负责就地展开，严格区分两者。
+     * v1.10.0（#2）：导入新书源改为跳转二级页，与其它功能模块一致。
      */
     const hubNew = $('#hubNew');
     if (hubNew) {
       hubNew.addEventListener('click', () => {
-        const p = $('#srcPanelNew');
-        const isOn = p && p.classList.contains('on');
-        syncHubPanes(isOn ? null : 'new');
+        if (window.TOOLS && TOOLS.showPanel) TOOLS.showPanel('new');
+        else syncHubPanes('new');
       });
     }
     const paneBack = $('#srcPaneBack');
     if (paneBack) paneBack.addEventListener('click', () => showPane('hub'));
 
-    /* v1.8.0：Z-Library / 平台导入在一级目录里就地展开 */
+    /* v1.10.0（#2）：Z-Library / 平台导入同样跳转二级页 */
     const hubZlib = $('#hubZlib');
     if (hubZlib) {
       hubZlib.addEventListener('click', () => {
-        const isOn = $('#srcPanelZlib') && $('#srcPanelZlib').classList.contains('on');
-        syncHubPanes(isOn ? null : 'zlib');
+        if (window.TOOLS && TOOLS.showPanel) TOOLS.showPanel('zlib');
+        else syncHubPanes('zlib');
       });
     }
     const hubPlat = $('#hubPlatform');
     if (hubPlat) {
       hubPlat.addEventListener('click', () => {
-        const isOn = $('#srcPanelImport') && $('#srcPanelImport').classList.contains('on');
-        syncHubPanes(isOn ? null : 'platform');
-        if (!isOn && window.IMP && IMP.renderPlatforms) IMP.renderPlatforms();
+        if (window.TOOLS && TOOLS.showPanel) TOOLS.showPanel('platform');
+        else syncHubPanes('platform');
+        if (window.IMP && IMP.renderPlatforms) IMP.renderPlatforms();
       });
     }
 
@@ -855,6 +870,19 @@
   /** 清空在线检索缓存（书源增删后必须丢弃旧结果，否则会命中过期数据） */
   function clearOnlineCache() { ONLINE.cache.clear(); }
   SRC.clearOnlineCache = clearOnlineCache;
+  /*
+   * v1.10.0（#5）：给自动化验收用的入口 —— 灌入结果并走真实渲染路径。
+   * 不联网也能验证「已加入书架」的判定与按钮文案，避免测试各写一份假 DOM。
+   */
+  SRC.__feedOnline = function (items, kw) {
+    ONLINE.kw = kw || '';
+    ONLINE.items = items || [];
+    ONLINE.busy = false;
+    ONLINE.shown = 40;
+    ONLINE.failed = [];
+    renderOnline();
+    return ONLINE.items.length;
+  };
 
   /** 取当前启用的书源池 */
   function onlinePool() {
@@ -941,10 +969,17 @@
    * v1.8.1：单条在线结果的 HTML。
    * 抽成函数是因为检索中（增量）和检索完（最终）两个分支都要用，
    * 之前各写一份必然会漂移。
+   *
+   * v1.10.0（#5）：结果已经在本地的，按钮直接显示「已加入书架」并禁用，
+   * 让用户一眼看出哪些不用再加一次，而不是点下去才发现重复。
    */
   function onlineItemHTML(r, i, kw) {
+    const inShelf = isInShelf(r);
+    const btn = inShelf
+      ? `<button class="btn sm ok" data-osinshelf="${i}" disabled>${esc(t('src.inShelf'))}</button>`
+      : `<button class="btn sm" data-osdl="${i}">${esc(t('src.addShelf'))}</button>`;
     return `
-      <div class="result-item" data-os="${i}">
+      <div class="result-item${inShelf ? ' added' : ''}" data-os="${i}">
         <div class="ri-cover">${r.cover ? `<img src="${esc(r.cover)}" loading="lazy" onerror="this.remove()">` : U.genCoverHTML(r)}</div>
         <div class="ri-main">
           <div class="ri-t">${U.highlight(r.name, kw)}</div>
@@ -956,9 +991,32 @@
         </div>
         <!-- v1.9.0：这里点下去抓取章节并入书架，按钮必须写「加入书架」，
              写「下载」会让用户以为只是存到本地磁盘（#12） -->
-        <button class="btn sm" data-osdl="${i}">${esc(t('src.addShelf'))}</button>
+        ${btn}
       </div>`;
   }
+
+  /**
+   * v1.10.0（#5）：判断一条在线结果是否已经在本机书库里。
+   * 先按「书名 + 作者」精确匹配，再退一步按书名匹配——同一本书从不同书源
+   * 抓来的链接不一样，用链接比对会漏判。
+   */
+  function isInShelf(r) {
+    const name = String((r && r.name) || '').trim().toLowerCase();
+    if (!name) return false;
+    const author = String((r && r.author) || '').trim().toLowerCase();
+    const books = S.books ? S.books() : [];
+    for (const b of books) {
+      if (!b) continue;
+      const bt = String(b.title || '').trim().toLowerCase();
+      if (bt !== name) continue;
+      /* 作者可比时要求也对上，避免同名不同书误判 */
+      const ba = String(b.author || '').trim().toLowerCase();
+      if (author && ba && ba !== author) continue;
+      return true;
+    }
+    return false;
+  }
+  SRC.isInShelf = isInShelf;
 
   /** v1.7.0：来源标签 —— 同一个源有多个可用站点时显示可换源数量 */
   function srcBadges(r) {
@@ -1142,11 +1200,17 @@
     if (th && !th.__bound) {
       th.__bound = true;
       th.addEventListener('change', () => {
+        /*
+         * v1.10.0（#9）：先把值写进去，再让 searchCfg() 统一收敛。
+         * 原来直接 cfg.concurrency = Number(th.value)，绕过了上下限，
+         * 越界值会原样留在设置里，下次读到才被改写——期间状态不一致。
+         */
         const cfg = searchCfg();
-        cfg.concurrency = Number(th.value) || 6;
+        cfg.concurrency = Number(th.value) || 64;
+        const fixed = searchCfg().concurrency;   // 收敛一次，写回合法值
         S.saveSettings();
         syncOnlineSwitch();
-        UI.toast(t('search.threadTip', { n: cfg.concurrency }));
+        UI.toast(t('search.threadTip', { n: fixed }));
       });
     }
     syncOnlineSwitch();
@@ -1423,6 +1487,12 @@
     App.refreshCounts();
     window.LIB.render();
     UI.toast(t('src.downloaded', { name: r.data.book.title }));
+    /*
+     * v1.10.0（#5）：加入成功后重绘在线结果，这条的按钮立刻变成「已加入书架」。
+     * 只改当前按钮的文案不够——用户可能同时搜到同一本书的多个来源，
+     * 那些条目的状态也该一起更新。
+     */
+    try { renderOnline(); } catch (_) {}
   }
 
   window.SRC = SRC;

@@ -1,7 +1,7 @@
 {
   "name": "volumen",
-  "productName": "Volumen",
-  "version": "1.9.0",
+  "productName": "竹卷",
+  "version": "1.10.0",
   "description": "竹卷 · Volumen — 跨平台阅读客户端 (macOS / Windows)",
   "author": "©JohnJHZhang",
   "license": "MIT",
@@ -31,7 +31,7 @@
   },
   "build": {
     "appId": "com.johnjhzhang.volumen",
-    "productName": "Volumen",
+    "productName": "竹卷",
     "copyright": "©JohnJHZhang",
     "asar": true,
     "directories": {
@@ -66,7 +66,7 @@
       ]
     },
     "dmg": {
-      "title": "竹卷 · Volumen ${version}",
+      "title": "竹卷 ${version}",
       "contents": [
         {
           "x": 140,
@@ -95,7 +95,7 @@
       ]
     },
     "portable": {
-      "artifactName": "Volumen-${version}-portable.exe"
+      "artifactName": "竹卷-${version}-portable.exe"
     }
   }
 }

@@ -106,6 +106,13 @@
     view: 'library',
     shelfId: null,
     query: '',
+    /*
+     * v1.10.0（#4）：各模块的模块内搜索关键词。
+     * 与 state.query（搜索模块的全局检索）分开存放：
+     * 在书架里搜「三体」，不该把搜索模块的词带过来，也不该影响收藏。
+     * 键为视图名，值为关键词；缺省视为空。
+     */
+    localQuery: {},
     selection: new Set(),
     selectMode: false,
     detailId: null,
@@ -617,7 +624,12 @@
 
   /* ---- 过滤 / 排序 ---- */
   function filtered() {
-    const q = state.query.trim().toLowerCase();
+    /*
+     * v1.10.0（#4）：搜索模块用全局 query（会同时打网络书源）；
+     * 其余模块用各自的 localQuery，只在模块内部过滤，互不串味。
+     */
+    const localKey = state.localQuery && state.localQuery[state.view];
+    const q = (state.view === 'search' ? state.query : (localKey || '')).trim().toLowerCase();
     let list = state.index.books.slice();
 
     // 隐私内容永不进入书架 / 收藏 / 最近阅读

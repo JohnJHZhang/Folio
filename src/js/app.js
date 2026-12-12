@@ -150,6 +150,19 @@
   document.addEventListener('scroll', hideMenu, true);
 
   /* ================= 视图切换 ================= */
+
+  /**
+   * v1.10.0（#4）：模块内搜索框的占位文案。
+   * 每个模块只说自己的范围，用户一眼能看出「只搜这里」。
+   */
+  const LOCAL_PLACEHOLDER = {
+    library: 'search.localLibrary',
+    audiobooks: 'search.localAudio',
+    comics: 'search.localComic',
+    favorites: 'search.localFav',
+    privacy: 'search.localPrivacy',
+  };
+
   App.goto = function (view) {
     S.state.view = view;
     $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
@@ -172,6 +185,27 @@
     if (isHome) { $('#viewSeg').classList.add('hide'); $('#btnSort').classList.add('hide'); $('#btnFilter').classList.add('hide'); }
     $('#btnDetail').classList.toggle('hide', noChrome);
 
+    /*
+     * v1.10.0（#4）：模块内搜索框只在「书架 / 有声书 / 漫画 / 收藏 / 隐私空间」出现。
+     * 搜索模块自己有大搜索框，最近阅读与首页不需要，书源与设置没有书籍列表。
+     */
+    const LOCAL_SEARCH_VIEWS = ['library', 'audiobooks', 'comics', 'favorites', 'privacy'];
+    const showTbSearch = LOCAL_SEARCH_VIEWS.includes(view);
+    const tbS = $('#tbSearch');
+    if (tbS) {
+      tbS.classList.toggle('hide', !showTbSearch);
+      const inp = $('#tbSearchInput');
+      /* 切模块时把输入框同步成该模块自己的关键词，避免看到上一个模块的词 */
+      if (inp && showTbSearch) {
+        inp.value = (S.state.localQuery && S.state.localQuery[view]) || '';
+        const clr = $('#tbSearchClear');
+        if (clr) clr.classList.toggle('hide', !inp.value);
+      }
+      if (inp) {
+        inp.placeholder = t(LOCAL_PLACEHOLDER[view] || 'search.local');
+      }
+    }
+
     if (view === 'home') {
       // v1.8.0：首页数据看板
       $('#viewTitle').textContent = t('nav.home');
@@ -179,11 +213,18 @@
       if (window.HOME) HOME.render();
     } else if (view === 'sources') {
       // v1.6.0：书源改为一级目录（hub）+ 二级目录（已导入书源），标题与计数交给 showPane 维护
+      /*
+       * v1.10.0（#2）：功能管理的各模块也有了二级页（#srcPaneSub）。
+       * showPane 会把二级页收起，所以先记下用户上次停留的模块，
+       * 等 showPane 归位后再重新打开，避免每次切回都退回一级页。
+       */
+      const sub = (window.TOOLS && TOOLS.sub) || null;
       if (SRC.showPane) SRC.showPane(SRC.pane || 'hub');
       SRC.render();
+      if (sub && window.TOOLS && TOOLS.showPanel) TOOLS.showPanel(sub);
     } else if (view === 'settings') {
       $('#viewTitle').textContent = t('set.title');
-      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.9.0');
+      $('#viewMeta').textContent = 'v' + (S.state.sys.version || '1.10.0');
       SETTINGS.render();
     } else if (view === 'privacy') {
       // 未设密码时先引导设置，已设密码且锁定时要求解锁
@@ -267,8 +308,12 @@
     }
 
     if (!arr.length) {
-      box.innerHTML = `<div style="padding:8px 10px;font-size:11.5px;color:var(--text-3);line-height:1.5">
-        ${esc(t('shelf.new'))}</div>`;
+      /*
+       * v1.10.0（#6）：还没建任何分组时这里原来显示一行「新建分组」文字，
+       * 看起来像是已经有一个叫「新建分组」的条目，用户会去点它。
+       * 用户要求此时留白——建组入口本来就在上方那个 + 按钮上。
+       */
+      box.innerHTML = '';
       return;
     }
     box.innerHTML = arr.map((s) => {
@@ -461,6 +506,48 @@
     const $sc = $('#searchClear');
     if ($sc) $sc.addEventListener('click', () => LIB.clearSearch());
 
+    /*
+     * v1.10.0（#4）：模块内搜索的输入事件。
+     * 只写本模块的 localQuery 并重渲染当前模块，不触发书源在线检索，
+     * 也不跳转到搜索模块——用户要的是「在这个列表里找」。
+     */
+    const tbInput = $('#tbSearchInput');
+    if (tbInput) {
+      const localRender = U.debounce(() => {
+        LIB.render();
+        App.refreshCounts();
+      }, 120);
+      tbInput.addEventListener('input', () => {
+        const v = tbInput.value;
+        if (!S.state.localQuery) S.state.localQuery = {};
+        S.state.localQuery[S.state.view] = v;
+        const clr = $('#tbSearchClear');
+        if (clr) clr.classList.toggle('hide', !v);
+        localRender();
+      });
+      tbInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          tbInput.value = '';
+          S.state.localQuery[S.state.view] = '';
+          const clr = $('#tbSearchClear');
+          if (clr) clr.classList.add('hide');
+          LIB.render();
+          App.refreshCounts();
+        }
+      });
+    }
+    const tbClear = $('#tbSearchClear');
+    if (tbClear) {
+      tbClear.addEventListener('click', () => {
+        const inp = $('#tbSearchInput');
+        if (inp) { inp.value = ''; inp.focus(); }
+        if (S.state.localQuery) S.state.localQuery[S.state.view] = '';
+        tbClear.classList.add('hide');
+        LIB.render();
+        App.refreshCounts();
+      });
+    }
+
     // v1.8.0：一键清空搜索历史
     const $shc = $('#shClear');
     if ($shc) {
@@ -633,7 +720,7 @@
 
     // 左下角作者信息
     const ver = $('#appVersion');
-    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.9.0');
+    if (ver) ver.textContent = 'v' + (S.state.sys.version || '1.10.0');
     /*
      * 左下角外链统一走系统浏览器。
      * 不用 <a target="_blank">：Electron 里会新开一个应用内窗口，

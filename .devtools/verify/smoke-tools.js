@@ -9,7 +9,11 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-app.setPath('userData', path.join(os.homedir(), 'Library/Application Support/Folio'));
+/*
+ * v1.10.0：改用隔离 userData。
+ * 旧版指向真实 Folio/Volumen 目录，脚本里的造数与清理会污染用户书库。
+ */
+app.setPath('userData', path.join(os.tmpdir(), 'volumen-smoke-tools-' + process.pid));
 require('../../main.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -104,51 +108,64 @@ app.whenReady().then(async () => {
       log('#6 二级页有职责说明', /只管理/.test(r.tip), r.tip.slice(0, 24));
     }
 
-    /* ============ #6 点卡片就地展开，不跳二级 ============ */
+    /* ============ v1.10.0 #2 点卡片跳转二级页（不再是就地展开） ============ */
     {
       const r = await js(`(() => {
         const q = (s) => document.querySelector(s);
         window.SRC.showPane('hub');
         q('#hubNew').click();
-        const onAfter = q('#srcPanelNew').classList.contains('on');
-        const pane = window.SRC.pane;
+        const sub = window.TOOLS.sub;
+        const hubHidden = q('#srcHub').classList.contains('hide');
+        const subOn = q('#srcPaneSub').classList.contains('on');
+        const panelOn = q('#srcPanelNew').classList.contains('on');
+        const subTitle = q('#srcSubTitle').textContent.trim();
+        const viewTitle = q('#viewTitle').textContent.trim();
         const others = ['#srcPanelZlib','#srcPanelExport','#srcPanelBookmark','#srcPanelConvert']
           .filter((s) => q(s) && q(s).classList.contains('on'));
-        q('#newSrcBack').click();
-        const closed = !q('#srcPanelNew').classList.contains('on');
-        // 再点一次应能重新展开
+        q('#srcSubBack').click();
+        const back = {
+          sub: window.TOOLS.sub,
+          hubShown: !q('#srcHub').classList.contains('hide'),
+          subOn: q('#srcPaneSub').classList.contains('on'),
+          title: q('#viewTitle').textContent.trim(),
+        };
         q('#hubNew').click();
-        const reopened = q('#srcPanelNew').classList.contains('on');
+        const reopened = q('#srcPanelNew').classList.contains('on') && window.TOOLS.sub === 'new';
         window.TOOLS.showPanel(null);
-        return { onAfter, pane, others, closed, reopened };
+        return { sub, hubHidden, subOn, panelOn, subTitle, viewTitle, others, back, reopened };
       })()`);
-      log('#6 点「导入新书源」就地展开', r.onAfter && r.pane === 'hub');
-      log('#6 展开时不残留其他面板', r.others.length === 0, r.others.join(','));
-      log('#6 「返回」收起面板', r.closed);
-      log('#6 可重复展开', r.reopened);
+      log('#2 点卡片跳转二级页', r.hubHidden && r.subOn && r.sub === 'new',
+        `hubHidden=${r.hubHidden} subOn=${r.subOn} sub=${r.sub}`);
+      log('#2 目标面板独显', r.panelOn && r.others.length === 0, r.others.join(','));
+      log('#2 二级页标题随模块变化', r.subTitle === '导入新书源' && r.viewTitle === '导入新书源',
+        `sub=${r.subTitle} view=${r.viewTitle}`);
+      log('#2 返回回到一级页', r.back.sub === null && r.back.hubShown && !r.back.subOn,
+        `sub=${r.back.sub} hub=${r.back.hubShown}`);
+      log('#2 返回后顶栏标题恢复「功能管理」', r.back.title === '功能管理', r.back.title);
+      log('#2 可重复进入同一模块', r.reopened);
     }
 
-    /* ============ #6 面板互斥 ============ */
+    /* ============ v1.10.0 #2 面板互斥（二级页同一时刻只有一块） ============ */
     {
       const r = await js(`(() => {
-        const q = (s) => document.querySelector(s);
         const res = {};
         const card = {};
-        ['export','bookmark','convert','new'].forEach((k) => {
+        ['export','bookmark','convert','new','zlib','platform'].forEach((k) => {
           window.TOOLS.showPanel(k);
           res[k] = document.querySelectorAll('#srcHubPaneBox .src-panel.on').length;
-          // 展开当刻就记录对应卡片是否高亮，不能等循环结束再查
-          card[k] = !!q('#hub' + ({ export: 'ExportSources', bookmark: 'Bookmarks', convert: 'Convert', new: 'New' }[k]))
-            && q('#hub' + ({ export: 'ExportSources', bookmark: 'Bookmarks', convert: 'Convert', new: 'New' }[k]))
-              .classList.contains('expanded');
+          const id = ({ export: 'hubExportSources', bookmark: 'hubBookmarks', convert: 'hubConvert',
+            new: 'hubNew', zlib: 'hubZlib', platform: 'hubPlatform' })[k];
+          const n = document.getElementById(id);
+          card[k] = !!n && n.classList.contains('expanded');
         });
         window.TOOLS.showPanel(null);
-        return { res, card, noneOn: document.querySelectorAll('#srcHubPaneBox .src-panel.on').length };
+        return { res, card, noneOn: document.querySelectorAll('#srcHubPaneBox .src-panel.on').length,
+          hubBack: !document.getElementById('srcHub').classList.contains('hide') };
       })()`);
-      log('#6/#8 每个分区同时只展开一块',
+      log('#2 每个分区同时只显示一块',
         Object.values(r.res).every((n) => n === 1), JSON.stringify(r.res));
-      log('#8 展开时卡片高亮', Object.values(r.card).every(Boolean), JSON.stringify(r.card));
-      log('#8 收起后无展开面板', r.noneOn === 0);
+      log('#2 进入时卡片高亮', Object.values(r.card).every(Boolean), JSON.stringify(r.card));
+      log('#2 返回一级后无面板残留', r.noneOn === 0 && r.hubBack);
     }
 
     /* ============ #8 左侧菜单名称 ============ */
@@ -358,5 +375,6 @@ app.whenReady().then(async () => {
   }
   out.length = 0;
   console.log(`\n=== ${pass} PASS / ${fail} FAIL ===`);
+  try { fs.rmSync(app.getPath('userData'), { recursive: true, force: true }); } catch (_) {}
   app.exit(fail ? 1 : 0);
 });

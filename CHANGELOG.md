@@ -4,6 +4,129 @@
 
 ---
 
+## v1.10.0 — 2026-12-12
+
+第十四个公开版本，**10 项修复与优化**。这一版不加新模块，专门清上一版遗留的具体问题：清不掉的缓存死账、越用越挤的功能管理一级页、标题叠标题的视觉噪音、五个本地模块缺搜索、搜索结果看不出「已在书架」。
+
+完整说明见 [RELEASE-v1.10.0.md](RELEASE-v1.10.0.md)。
+
+---
+
+### 一、修复：清理缓存后数据依旧存在
+
+清完缓存数字归零、重进又回来了。两层根因：
+
+1. **`clearTemp()` 遇到子目录放弃** —— 逐条 `fs.unlinkSync`，目录抛 `EISDIR` 被 `catch (_) {}` 吞掉，目录连同内容一个没删。
+2. **死账是孤儿文件，`clearCache()` 压根没覆盖** —— 真实书库 `index.json` 里 `books` 是 **0 条**，但 `books/` 103 个、`covers/` 101 个、`audio/` 16 个、`text/` 1 个文件全无索引引用，**220 个文件 / 28.0 MB**，既不在书架里也不属于任何会被清理的分区，却被 `diskUsage()` 一直计入占用。
+
+改法：`clearTemp()` 改 `fs.rmSync(…, { recursive: true, force: true })`；新增 `scanOrphans()` / `purgeOrphans()` 按「是否被 `index.json` 引用」识别无主文件（`referencedPaths()` + `normRel()` + `urlToRel()` 归一化，`folio-file:///` 也认）；新增 `cache:orphans` / `cache:purgeOrphans` IPC；「清理全部缓存」连带回收孤儿；缓存页新增可单独清理的孤儿提示条。
+
+验证：`smoke-cache.js` 24/24，含「已引用文件不被误删」。
+
+---
+
+### 二、优化：功能管理改为跳转二级菜单
+
+原来点卡片是就地展开表单，其他卡片被挤出屏幕、页面高度翻两三倍、返回要靠各卡片自己的小按钮。
+
+改为：面板整体移出 `#srcHub`，新建二级页 `#srcPaneSub`；一级页只剩 6 张卡片，点卡片 = **跳转**；二级页统一页头（返回 + 标题 + 说明，标题由 `META` 映射）；删掉 `#expSrcBack`/`#bmBack`/`#cvBack`/`#newSrcBack` 四个重复返回按钮，统一绑 `#srcSubBack`；`TOOLS.showPanel()` 语义改为跳二级页并记忆 `TOOLS.sub`，切走再切回还停在原模块。
+
+顺带修掉 `syncHubPanes()` 会把刚跳转的二级页拉回一级页的交互坑（加 `SRC.pane === 'hub'` 守卫）。
+
+验证：`smoke-tools.js` 43/43。
+
+---
+
+### 三、优化：消除一二级菜单标题重复
+
+左侧导航点「设置」，内容区顶部又一个大字「设置」—— 标题叠标题，占一行高度、零信息增量。三处治理：
+
+1. 删设置页 `<div class="section-head"><h2>设置</h2></div>`、隐私页 `<h2>隐私空间</h2>`；`#srcPaneList` 的 h2 改 `class="sr-only"`（视觉隐藏、读屏可识别）。
+2. 设置页内部再消一层：左栏「通用」已高亮，右侧分组又出现「通用」。给「只含一组」的分类（`general`/`about`）打 `.solo`，CSS `.set-group.solo > h3 { display: none; }`。
+3. 搜索空态去掉 `<h3>搜索</h3>`，只留图标 + 提示。
+
+新增 `.sr-only` 工具类。验证：6 个设置分类探针全 `ok`。
+
+---
+
+### 四、新增：五个本地模块的模块内搜索
+
+书架、有声书、漫画、收藏、隐私空间各加搜索框，**只搜本模块内容**，与全局搜索互不干扰。
+
+`state.localQuery = {}` 按 `state.view` 分键存关键词，切模块各自保留；`filtered()` 里 `search` 视图走 `state.query`、其余走 `localQuery[view]`；工具栏新增 `#tbSearch`（放大镜 + 输入框 + 清空），由 `LOCAL_SEARCH_VIEWS` 白名单控制显隐，搜索页不显示（它有自己的框）；输入 120ms 防抖、`Esc` 清空、切模块自动回填。
+
+验证：`smoke-local-search.js` 33/33。
+
+---
+
+### 五、优化：搜索页空白区与「已加入书架」
+
+结果里的按钮不管书在不在书架里都显示「加入书架」，再点一次会重复入库；上方还有一块固定空白。
+
+改法：`state.query` 为空时不再渲染标题占位，只留图标 + 提示（结果区随之上移）；新增 `isInShelf(r)` 按「书名（大小写不敏感）+ 作者（两边都有值才比）」查 `index.json`，命中则渲染 `<button class="btn sm ok" disabled>已加入书架</button>` 并给整条加 `.added`；下载成功回调补 `renderOnline()`，按钮当场翻转。
+
+新增 i18n 键 `src.inShelf`（五语言）、`.btn.ok`（含 mask 勾选图标）。验证：`smoke-search5.js` 19/19，走真实 `renderOnline()` → `onlineItemHTML()` 路径（新增 `SRC.__feedOnline()` 测试入口）。
+
+---
+
+### 六、优化：未建分组时显示空白
+
+分组区一条都没有时显示一行「新建分组」文字，看着像已存在的条目。改为 `!arr.length` 时 `box.innerHTML = ''` 直接留白，新建入口保留在工具栏「+」。
+
+---
+
+### 七、修复：首页「管理存储」跳转
+
+按钮没绑跳转逻辑，点了停首页。改为 `App.goto('settings')` 后 `60ms` 再 `SETTINGS.showSetCat('storage')` + `render()` —— 等设置页挂载完再切分类，否则找不到目标节点。
+
+---
+
+### 八、修复：点击软件名称区无法拖动窗口
+
+`app.css` 里 `.sidebar > * { -webkit-app-region: no-drag; }` 把侧栏**所有**直接子元素锁成不可拖，品牌区首当其冲。补两条：
+
+```css
+.sidebar > .brand { -webkit-app-region: drag; }
+.sidebar > .brand > * { -webkit-app-region: drag; pointer-events: none; }
+```
+
+`pointer-events: none` 让子元素不吃事件，整块都能拖。
+
+---
+
+### 九、调整：书源搜索线程档位
+
+档位 8/16/32/64/96 → **2 / 4 / 8 / 16 / 32 / 64 / 128 / 256**，默认 64。上限两处一起放开，否则界面扩了也是摆设：`src/js/sources.js` 的 `Math.min(256, …)`、`lib/source-engine.js` 的 `MAX_CONCURRENCY = 256`。`searchCfg()` 保留读时收敛，非法值仍夹到 `[1, 256]`。
+
+---
+
+### 十、优化：左侧顶部软件名称区
+
+纯文字竖排改为横向布局（高 58px）：27px 圆角徽标（蓝色渐变底 + 内阴影高光 + 书卷图标）、主名称「竹卷」15px/700 + 中点 + 「Volumen」小字、副标题「阅读，是一种秩序」10px 带 `.09em` 字距。亮/暗双主题各有配色。
+
+---
+
+### 十一、打包：产物名改为中文
+
+`productName` 由 `Volumen` 改为 **`竹卷`**：`竹卷-1.10.0-arm64.dmg` / `竹卷-1.10.0.dmg` / `竹卷-1.10.0-portable.exe`。界面名仍为「竹卷 · Volumen」，`appId` 不变。
+
+**数据迁移**：`productName` 一改，`userData` 从 `…/Volumen` 变成 `…/竹卷`，老用户书库会消失。`main.js` 的 `adoptLegacyUserData()` 已加固为按 **`竹卷` → `Volumen` → `Folio`** 顺序认领第一个含有效 `library/index.json` 的目录并 `app.setPath` 指过去，原地续用、不复制（`Folio` 目录有 446MB，复制代价太大）。
+
+---
+
+### 验证与回归
+
+| 项目 | 结果 |
+| --- | --- |
+| 全量回归 `.devtools/smoke.js` | **149 / 149** |
+| `smoke-cache.js`（#1） | 24 / 24 |
+| `smoke-tools.js`（#2） | 43 / 43 |
+| `smoke-local-search.js`（#4） | 33 / 33 |
+| `smoke-search5.js`（#5） | 19 / 19 |
+| `smoke-610.js`（#6~#10） | 30 / 30 |
+
+---
+
 ## v1.9.0 — 2026-12-12
 
 第十三个公开版本，**15 项修复与优化**，也是软件正式更名为「**竹卷 · Volumen**」的版本。

@@ -351,9 +351,12 @@
     }
     // 搜索模块未输入关键词时给出引导，而不是把书库当成搜索结果列出来
     if (view === 'search' && !S.state.query) {
+      /*
+       * v1.10.0（#3/#5）：这里原来有个 <h3>搜索</h3>，与顶栏标题重复；
+       * 用户要求未搜索时这块区域留白，不放大字标题，只留一句轻提示。
+       */
       wrap.innerHTML = `
         <div class="art">${ICON.search}</div>
-        <h3>${esc(t('nav.search'))}</h3>
         <p>${esc(t('search.hint'))}</p>`;
       return wrap;
     }
@@ -414,7 +417,12 @@
     $('#viewMeta').textContent = `${list.length} / ${S.books().length}`;
 
     if (!list.length) {
-      const filtering = !!(S.state.query || S.state.settings.filterType !== 'all' || S.state.shelfId);
+      /*
+       * v1.10.0（#4）：模块内搜索有词时也算「处于筛选状态」，
+       * 空态文案要说「没找到」而不是「书架还是空的」。
+       */
+      const lq = (S.state.localQuery && S.state.localQuery[S.state.view]) || '';
+      const filtering = !!(S.state.query || lq || S.state.settings.filterType !== 'all' || S.state.shelfId);
       body.appendChild(renderEmpty(filtering));
       return;
     }
